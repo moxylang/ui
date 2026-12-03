@@ -1,0 +1,39 @@
+#include "ui.mxy"
+using ui;
+
+ref struct Counter { int count; }
+
+ControlTheme theme() {
+  return ControlTheme{
+    .text = rgb(0x17243d), .quiet = rgb(0x53627d), .fill = rgb(0xffffff),
+    .hover = rgb(0xe9eef8), .pressed = rgb(0xd8e3f4), .stroke = rgb(0xd3d9e4),
+    .accent = rgb(0x2c6e64), .on_accent = rgb(0xffffff),
+  };
+}
+
+int main() {
+  Counter counter = Counter{};
+  return run((App app) => {
+    open_window(app, WindowOptions{ .title = "Counter", .width = 320, .height = 200 },
+      (Window window) => {
+        Element root = div();
+        root.style.padding = inset(24, 24);
+        root.style.gap = 16;
+        root.style.paint.fill = rgb(0xf4f5f8);
+        child(root, label("Clicked \(counter.count) times", 22, Font::Semibold, rgb(0x17243d)));
+
+        Element buttons = row();
+        buttons.style.gap = 8;
+        child(buttons, button(window, "add", "Add one", theme(), () => {
+          counter.count++;
+          invalidate(window);
+        }));
+        child(buttons, button(window, "reset", "Reset", theme(), () => {
+          counter.count = 0;
+          invalidate(window);
+        }));
+        child(root, buttons);
+        return root;
+      });
+  });
+}

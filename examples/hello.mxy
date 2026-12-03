@@ -1,0 +1,15 @@
+#include "ui.mxy"
+using ui;
+
+int main() {
+  return run((App app) => {
+    open_window(app, WindowOptions{ .title = "Hello", .width = 440, .height = 240 },
+      (Window window) => {
+        Element root = div();
+        root.style.padding = inset(24, 24);
+        root.style.paint.fill = rgb(0x202844);
+        child(root, label("Hello from Moxy", 28, Font::Display, rgb(0xffffff)));
+        return root;
+      });
+  });
+}
