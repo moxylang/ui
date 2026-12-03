@@ -2,7 +2,7 @@
 using ui;
 #include "paintscene.mxy"
 
-static SurfaceStream texture_probe;
+static SurfaceStream? texture_probe;
 static float previous_level = -1;
 
 static void draw_assets(Canvas frame, float level, double time) {
@@ -51,9 +51,9 @@ void mxw_paint_frame(void *native, float width, float height, double time, float
   }
   if (height == 84) {
     paint_quad(frame, rect, Paint{ .fill = rgb(0xffffff) });
-    mxp_text_rendering(native, (int)GrayscaleTextRendering);
+    mxp_text_rendering(native, (int)TextRenderingMode::GrayscaleTextRendering);
     paint_text(frame, "AA", 12.25f, 12, 34, Font::Regular, rgb(0));
-    mxp_text_rendering(native, (int)SubpixelTextRendering);
+    mxp_text_rendering(native, (int)TextRenderingMode::SubpixelTextRendering);
     paint_text(frame, "AA", 92.25f, 12, 34, Font::Regular, rgb(0));
     paint_quad(frame, bounds(109, 27, 5, 5), Paint{ .fill = rgb(0x245981) });
     return;
