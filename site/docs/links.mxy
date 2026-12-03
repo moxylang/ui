@@ -1,0 +1,27 @@
+// Rewrites the links inside a markdown page: other pages go to their URL on
+// this site, files in the repository go to GitHub, everything else is kept.
+#include "std/io.mxy"
+#include "../sibling.mxy"
+#include "paths.mxy"
+
+namespace docs {
+  // the href a link found in `src` should have on the site
+  string link(site::Config c, string[] known, string src, string href) {
+    if (md::external(href) || href.starts_with("#") || href.starts_with("//")) return href;
+    string[] parts = href.split("#");
+    string path = parts[0];
+    string frag = parts.len > 1 && parts[1].len > 0 ? "#" + parts[1] : "";
+    string target = util::normalize(dirname(src) + "/" + util::decode(path));
+    if (known.contains(target)) return url(out_path(target)) + frag;
+    string abs = path_join(c.root, target);
+    if (!target.starts_with("../") && fs::exists(abs)) {
+      if (fs::is_dir(abs)) {
+        string readme = util::normalize(target + "/README.md");
+        return known.contains(readme) ? url(out_path(readme)) + frag : site::gh_tree() + target;
+      }
+      return site::gh_blob() + target;
+    }
+    eprintln("  warning: \(src): link target not found: \(href)");
+    return href;
+  }
+}

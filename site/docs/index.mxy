@@ -1,0 +1,103 @@
+// Renders docs/ into /docs/: the tutorials, the reference, and the landing page.
+#include "landing.mxy"
+#include "links.mxy"
+#include "figures.mxy"
+#include "examples.mxy"
+
+namespace docs {
+  // the first paragraph's text, cut to 160 characters
+  string describe(string title, string html) {
+    long a = md::find(html, "<p>", 0);
+    if (a < 0) return title;
+    long b = md::find(html, "</p>", a + 3);
+    if (b < 0) return title;
+    string first = md::trim(util::squeeze(util::strip_tags(html.slice(a + 3, b), "")));
+    return util::clip(first, 160, 157);
+  }
+
+  NavItem item(string p, string src, map[string, string] titles) {
+    return NavItem{ .label = titles[p], .href = url(out_path(p)), .current = p == src };
+  }
+
+  NavGroup[] nav_for(Group[] all, string[] known, string src, map[string, string] titles) {
+    NavGroup[] out = [];
+    for g in all {
+      NavItem[] items = [];
+      for p in g.pages {
+        if (known.contains(p)) items.push(item(p, src, titles));
+      }
+      out.push(NavGroup{ .title = g.title, .items = items });
+    }
+    return out;
+  }
+
+  // the groups, plus "More" for pages the sidebar doesn't list
+  Group[] all_groups(string[] sources) {
+    Group[] all = groups();
+    string[] extra = [];
+    for s in sources {
+      bool listed = false;
+      for g in all {
+        if (g.pages.contains(s)) listed = true;
+      }
+      if (!listed) extra.push(s);
+    }
+    if (extra.len > 0) all.push(Group{ .title = "More", .pages = extra });
+    return all;
+  }
+
+  // writes every page; returns how many, or -1 if a tutorial shows code no example has
+  long build(site::Config c, assets::Assets a) {
+    string[] sources = collect(c.root);
+    map[string, string] label = labels();
+    map[string, md::Rendered] rendered = {};
+    map[string, string] titles = {};
+    string[] problems = [];
+    for src in sources {
+      string text = fs::read_text(path_join(c.root, src)).unwrap();
+      if (src.starts_with("docs/tutorial/")) {
+        for p in stale(c, src, text) { problems.push(p); }
+      }
+      Figures f = figures(a, src, text);
+      md::Rendered r = md::render(f.text, (string href) => link(c, sources, src, href));
+      r.html = place(f, r.html);
+      rendered[src] = r;
+      titles[src] = label.get_or(src, r.title.len > 0 ? r.title : src);
+    }
+
+    Group[] all = all_groups(sources);
+    string[] order = [];
+    for g in all {
+      for p in g.pages {
+        if (sources.contains(p)) order.push(p);
+      }
+    }
+
+    for src in sources {
+      md::Rendered r = rendered[src];
+      long at = order.index_of(src);
+      DocPage page = DocPage{
+        .body = r.html,
+        .nav = nav_for(all, sources, src, titles),
+        .headings = r.headings,
+        .edit = site::gh_blob() + src,
+      };
+      if (at > 0) page.prev = item(order[at - 1], "", titles);
+      if (at >= 0 && at < order.len - 1) page.next = item(order[at + 1], "", titles);
+      util::write(c, out_path(src), layout::shell(c, a, layout::Shell{
+        .path = url(out_path(src)),
+        .title = titles[src],
+        .description = describe(titles[src], r.html),
+        .section = section_of(src),
+        .main = doc_page(page),
+      }));
+    }
+
+    util::write(c, "docs/index.html", landing(c, a, nav_for(all, sources, "", titles), all, titles));
+    if (problems.len > 0) {
+      eprintln("tutorial code that isn't in examples/:\n  " + problems.join("\n  "));
+      return -1;
+    }
+    return sources.len + 1;
+  }
+}

@@ -7,6 +7,11 @@ endif
 include platform/svg/build.mk
 include platform/web/build.mk
 
+# ui.moxy.codes: static files in site/dist (see site/README.md)
+.PHONY: site
+site:
+	$(MOXY) site/build.mxys
+
 ifneq ($(MOXY_WINDOWS_TARGET),)
 include platform/windows/ui.mk
 else ifeq ($(HOST),Darwin)

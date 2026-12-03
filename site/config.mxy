@@ -1,0 +1,47 @@
+// Where things are, and the few facts every page shares.
+#include "std/fs.mxy"
+#include "std/os.mxy"
+#include "std/path.mxy"
+
+namespace site {
+  string name() { return "Moxy UI"; }
+  string origin() { return "https://ui.moxy.codes"; }
+  string moxy() { return "https://moxy.codes"; }
+  string github() { return "https://github.com/moxylang/ui"; }
+  string gh_blob() { return "https://github.com/moxylang/ui/blob/main/"; }
+  string gh_tree() { return "https://github.com/moxylang/ui/tree/main/"; }
+
+  struct Config {
+    string here; // site/
+    string root; // the repository
+    string out; // where the site is written
+    string version;
+  }
+
+  // the absolute form of p, which needn't exist yet
+  string absolute(string p) {
+    if (path_is_abs(p)) return path_normalize(p);
+    return path_normalize(path_join(fs::current_dir().unwrap(), p));
+  }
+
+  // the project version from moxy.yaml's `version: "x.y.z"` line
+  string version(string root) {
+    for line in fs::read_text(path_join(root, "moxy.yaml")).unwrap().split("\n") {
+      string t = line.trim();
+      if (t.starts_with("version:")) return t.slice(8, t.len).trim().replace("\"", "");
+    }
+    return "";
+  }
+
+  // `script` is this script's path as it was run; `out` is the output directory, or ""
+  Config config(string script, string out) {
+    string here = path_parent(absolute(script))!;
+    string root = path_parent(here)!;
+    return Config{
+      .here = here,
+      .root = root,
+      .out = absolute(out.len > 0 ? out : path_join(here, "dist")),
+      .version = version(root),
+    };
+  }
+}

@@ -1,0 +1,20 @@
+// Where it runs, and what it uses there.
+
+namespace home {
+  string platforms() {
+    string[][] rows = [
+      ["macOS", "AppKit windows, Core Text, Metal."],
+      ["Linux", "Wayland or X11, cosmic-text, wgpu over Vulkan."],
+      ["Windows", "Win32, DirectWrite, Direct3D 12 or Vulkan."],
+      ["Browser", "WebGPU, one canvas window. Experimental."],
+    ];
+    string items = "";
+    for r in rows { items += "<div><dt class=\"label\">\(r[0])</dt><dd>\(r[1])</dd></div>"; }
+    return "<section class=\"facts\" aria-label=\"Platforms\">\n"
+      "<div class=\"wrap\">\n"
+      "<dl>\(items)</dl>\n"
+      "<p class=\"more\"><a href=\"/docs/platforms.html\">What each backend uses</a></p>\n"
+      "</div>\n"
+      "</section>";
+  }
+}

@@ -27,7 +27,7 @@
   invalidates windows that still read the model. Keep an `observe_entity` or
   `subscribe_entity` token alive while receiving updates. A window can own a
   token with `keep_entity_subscription`. Typed model adapters expose their own
-  event records through `entity_topic` and `emit_entity`. See the [counter model](../../kitchensink/src/counter.mxy).
+  event records through `entity_topic` and `emit_entity`.
   `on_entity_release(entity, callback)` runs once after the last strong handle
   is gone, at the next app update flush. The callback receives the app and the
   released entity's ID. Keep its subscription in an owner that outlives the

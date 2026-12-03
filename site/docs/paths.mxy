@@ -1,0 +1,43 @@
+// Which markdown files become pages, and where each one is served.
+#include "../config.mxy"
+#include "nav.mxy"
+
+namespace docs {
+  void walk(string root, string dir, string[] *found) {
+    string[] names = [];
+    for e in fs::read_dir(path_join(root, dir)).unwrap() { names.push(e.name); }
+    names.sort();
+    for name in names {
+      string rel = dir + "/" + name;
+      if (fs::is_dir(path_join(root, rel))) walk(root, rel, found);
+      else if (name.ends_with(".md")) (*found).push(rel);
+    }
+  }
+
+  // repo-relative path of every source page: everything under docs/
+  string[] collect(string root) {
+    string[] found = [];
+    walk(root, "docs", &found);
+    return found;
+  }
+
+  // the file a source page is written to, relative to the site root
+  string out_path(string src) {
+    if (src.ends_with("/README.md")) return src.slice(0, src.len - 9) + "index.html";
+    return src.slice(0, src.len - 3) + ".html";
+  }
+
+  // the URL for a file path: directory indexes drop "index.html"
+  string url(string out) {
+    if (out == "index.html") return "/";
+    if (out.ends_with("/index.html")) return "/" + out.slice(0, out.len - 10);
+    return "/" + out;
+  }
+
+  // the directory part of a repo-relative path, "." for the root
+  string dirname(string src) {
+    long k = src.len - 1;
+    while (k >= 0 && src[k] != '/') k--;
+    return k <= 0 ? "." : src.slice(0, k);
+  }
+}

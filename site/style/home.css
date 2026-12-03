@@ -1,0 +1,64 @@
+/* home: hero, platforms, examples, build. The hero, facts and install rules
+   follow moxy.codes' home.css. */
+.home h2 { margin: 0 0 24px; font-size: clamp(1.75rem, 4.2vw, 2.75rem); font-weight: 800; letter-spacing: -0.035em; }
+.home section { padding: 56px 0; }
+.home section + section { border-top: 1px solid var(--line); }
+.home p { max-width: 68ch; }
+.home p > code { white-space: nowrap; }
+
+.hero { padding-top: 40px !important; }
+.hero-text { display: grid; gap: 20px; }
+.hero h1 {
+  margin: 0;
+  font-size: clamp(3rem, 11vw, 6.75rem);
+  font-weight: 800;
+  letter-spacing: -0.05em;
+  line-height: 0.92;
+}
+.lede { margin: 0; font-size: clamp(1.05rem, 1.6vw, 1.2rem); color: var(--dim); }
+.lede code, .lede a { color: var(--ink); }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 20px 0 0; }
+
+@keyframes settle { from { opacity: 0; transform: translateY(10px); } }
+.hero h1 { animation: settle 0.6s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.hero-side { animation: settle 0.6s 0.08s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+
+.facts { padding: 8px 0 32px !important; }
+.facts dl { display: grid; margin: 0; }
+.facts dl > div { padding: 20px 0; border-bottom: 1px solid var(--line); }
+.facts dl > div:last-child { border-bottom: 0; }
+.facts dt { margin-bottom: 6px; }
+.facts dd { margin: 0; color: var(--dim); font-size: 15px; }
+.more { margin: 8px 0 0; color: var(--dim); font-size: 15px; }
+
+/* an example: its source next to a screenshot of its window */
+.example + .example { margin-top: 56px; }
+.example h3 { margin: 0 0 8px; font-size: 1.35rem; }
+.example > p { margin: 0 0 16px; color: var(--dim); }
+.example > p code { color: var(--ink); }
+.example-grid { display: grid; gap: 16px; align-items: start; }
+.example-grid .panel { margin: 0; }
+.shot { margin: 0; }
+.shot img { display: block; max-width: 100%; height: auto; border-radius: 10px; box-shadow: 0 0 0 1px var(--line); }
+.shot figcaption { margin-top: 10px; }
+
+.install-grid { display: grid; gap: 12px; }
+.install-grid .panel { margin: 0; }
+.note { color: var(--dim); font-size: 15px; margin-top: 20px; }
+
+@media (min-width: 720px) {
+  .facts dl { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 32px; }
+  .facts dl > div:nth-last-child(2) { border-bottom: 0; }
+}
+
+@media (min-width: 1024px) {
+  .home section { padding: 88px 0; }
+  .hero { padding-top: 64px !important; }
+  .facts { padding: 0 0 48px !important; }
+  .hero-text { grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); align-items: end; column-gap: 56px; }
+  .hero-text > .label { grid-column: 1 / -1; }
+  .facts dl { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .facts dl > div { border-bottom: 0; padding: 28px 0; }
+  .example-grid { grid-template-columns: minmax(0, 50rem) minmax(0, 1fr); column-gap: 32px; }
+  .install-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}

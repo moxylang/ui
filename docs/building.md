@@ -38,6 +38,19 @@ Pass `MOXY_WINDOWS_TARGET` to Make on native or cross-build hosts. Use
 `WINDOWS_TOOL_PREFIX` to point at a toolchain outside PATH, and
 `WINDOWS_RUN` to run the Windows executables with a compatibility runner.
 
-Use the [Kitchen Sink manifest](../../kitchensink/moxy.yaml) for a macOS project
-dependency and its [Makefile](../../kitchensink/Makefile) for Linux and Windows.
-Native callers link the matching `libmoxysvg.a` and `libmoxyscene.a` after the UI archive.
+On macOS, a project depends on Moxy UI through its `moxy.yaml`, with a path
+to the checkout, and links the frameworks that ui's own `moxy.yaml` lists:
+
+```yaml
+build:
+  cflags: "-Wall -Wextra -fobjc-arc"
+  ldflags: "-L../ui/build/svg/release -lmoxysvg -lmoxyscene -framework AppKit -framework Metal -framework CoreText -framework QuartzCore -framework ImageIO -framework CoreVideo -framework Carbon"
+
+dependencies:
+  moxyui:
+    path: "../ui"
+```
+
+On Linux and Windows, build the UI archive with Make and link it into your
+program. Native callers link the matching `libmoxysvg.a` and `libmoxyscene.a`
+after the UI archive.

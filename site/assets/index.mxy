@@ -1,0 +1,76 @@
+// The files every page links to, written once under /assets/ with a content
+// hash in the name, so they can be cached forever.
+#include "std/sha256.mxy"
+#include "../util/write.mxy"
+#include "../pixel/index.mxy"
+
+namespace assets {
+  // a screenshot: its URL and its size in points (the PNGs are 2x)
+  struct Image {
+    string url;
+    long width;
+    long height;
+  }
+
+  struct Assets {
+    string css;
+    string site;
+    string favicon;
+    string wordmark_dark;
+    string wordmark_light;
+    map[string, Image] images; // by repository path
+  }
+
+  // written under /assets/name.<hash>.ext; returns the URL
+  string put(site::Config c, string name, string ext, string data) {
+    string path = "/assets/\(name).\(sha256_hex(data).slice(0, 10)).\(ext)";
+    util::write(c, path, data);
+    return path;
+  }
+
+  // order matters: tokens first, page styles last
+  string stylesheet(site::Config c) {
+    string[] parts = [];
+    for s in ["tokens", "base", "chrome", "code", "docs", "home", "notfound"] {
+      parts.push(fs::read_text(path_join(c.here, "style/\(s).css")).unwrap());
+    }
+    return minify(parts.join("\n"));
+  }
+
+  // a big-endian u32 from a PNG header
+  long be32(string s, long at) {
+    long n = 0;
+    for i in 0..4 { n = n * 256 + (long)(unsigned char)s[at + i]; }
+    return n;
+  }
+
+  // the screenshots under docs/images, which the docs and the home page show
+  map[string, Image] images(site::Config c) {
+    map[string, Image] out = {};
+    string dir = path_join(c.root, "docs/images");
+    string[] names = [];
+    for e in fs::read_dir(dir).unwrap() { names.push(e.name); }
+    names.sort();
+    for name in names {
+      if (!name.ends_with(".png")) continue;
+      string data = fs::read_text(path_join(dir, name)).unwrap();
+      out["docs/images/" + name] = Image{
+        .url = put(c, name.slice(0, name.len - 4), "png", data),
+        .width = be32(data, 16) / 2,
+        .height = be32(data, 20) / 2,
+      };
+    }
+    return out;
+  }
+
+  Assets build(site::Config c) {
+    return Assets{
+      .css = put(c, "style", "css", stylesheet(c)),
+      .site = put(c, "site", "js", fs::read_text(path_join(c.here, "client/site.js")).unwrap()),
+      .favicon = put(c, "favicon", "png", mark::favicon()),
+      .wordmark_dark = put(c, "wordmark", "png", mark::wordmark(false)),
+      .wordmark_light = put(c, "wordmarklight", "png", mark::wordmark(true)),
+      .images = images(c),
+    };
+  }
+}

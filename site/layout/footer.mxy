@@ -1,0 +1,14 @@
+// One line of facts and the links that exist.
+#include "../config.mxy"
+
+namespace layout {
+  string footer(site::Config c) {
+    string gh = site::github();
+    return "<footer class=\"foot\">\n"
+      "<div class=\"wrap\">\n"
+      "<p>Moxy UI \(c.version). MIT licensed. This site is built from the repository's <code>docs/</code>.</p>\n"
+      "<p class=\"links\"><a href=\"\(site::moxy())\">moxy.codes</a><a href=\"\(gh)\">Source</a><a href=\"\(gh)/issues\">Issues</a><a href=\"\(gh)/blob/main/LICENSE\">License</a></p>\n"
+      "</div>\n"
+      "</footer>";
+  }
+}

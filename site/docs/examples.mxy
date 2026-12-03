@@ -1,0 +1,42 @@
+// The tutorials show code from examples/. Every ```mxy block in a tutorial
+// has to appear, character for character, in one of those files, so the
+// pages can't drift from programs that build.
+#include "../config.mxy"
+
+namespace docs {
+  // the mxy blocks of a markdown file
+  string[] blocks(string text) {
+    string[] out = [];
+    string current = "";
+    bool inside = false;
+    for line in text.split("\n") {
+      if (!inside && line.trim() == "```mxy") {
+        inside = true;
+        current = "";
+      } else if (inside && line.trim() == "```") {
+        inside = false;
+        out.push(current);
+      } else if (inside) {
+        current += line + "\n";
+      }
+    }
+    return out;
+  }
+
+  // the blocks in a tutorial that no example contains, as messages
+  string[] stale(site::Config c, string src, string text) {
+    string[] sources = [];
+    for e in fs::read_dir(path_join(c.root, "examples")).unwrap() {
+      if (e.name.ends_with(".mxy")) sources.push(fs::read_text(path_join(c.root, "examples/" + e.name)).unwrap());
+    }
+    string[] out = [];
+    for b in blocks(text) {
+      bool found = false;
+      for s in sources {
+        if (s.contains(b)) found = true;
+      }
+      if (!found) out.push("\(src): a code block is not in examples/: " + b.split("\n")[0].trim());
+    }
+    return out;
+  }
+}

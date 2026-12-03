@@ -1,0 +1,73 @@
+// A docs page: the sidebar, the article, and "on this page". Narrow screens
+// get the sidebar behind a labelled disclosure above the article. The same
+// structure and classes as moxy.codes' docs, without the search.
+#include "../sibling.mxy"
+
+namespace docs {
+  struct NavItem {
+    string label;
+    string href;
+    bool current;
+  }
+
+  struct NavGroup {
+    string title;
+    NavItem[] items;
+  }
+
+  struct DocPage {
+    string body;
+    NavGroup[] nav;
+    md::Heading[] headings;
+    string edit; // "" for none
+    NavItem? prev;
+    NavItem? next;
+  }
+
+  string nav_html(NavGroup[] nav) {
+    string out = "";
+    for g in nav {
+      out += "<h2 class=\"label\">\(util::esc(g.title))</h2><ul>";
+      for i in g.items {
+        out += "<li><a href=\"\(i.href)\"" + (i.current ? " aria-current=\"page\"" : "") + ">\(util::esc(i.label))</a></li>";
+      }
+      out += "</ul>";
+    }
+    return out;
+  }
+
+  string toc_html(md::Heading[] headings) {
+    md::Heading[] toc = [];
+    for h in headings {
+      if (h.depth == 2 || h.depth == 3) toc.push(h);
+    }
+    if (toc.len < 3) return "";
+    string items = "";
+    for h in toc { items += "<li class=\"d\(h.depth)\"><a href=\"#\(h.id)\">\(util::esc(h.text))</a></li>"; }
+    return "<nav class=\"toc\" aria-label=\"On this page\"><h2 class=\"label\">On this page</h2><ul>\(items)</ul></nav>";
+  }
+
+  string pager(DocPage p) {
+    if (p.prev == null && p.next == null) return "";
+    string out = "<nav class=\"pager\" aria-label=\"Previous and next\">";
+    if (p.prev != null) {
+      NavItem v = p.prev!;
+      out += "<a class=\"prev\" href=\"\(v.href)\"><span class=\"label\">Previous</span>\(util::esc(v.label))</a>";
+    } else {
+      out += "<span></span>";
+    }
+    if (p.next != null) {
+      NavItem v = p.next!;
+      out += "<a class=\"next\" href=\"\(v.href)\"><span class=\"label\">Next</span>\(util::esc(v.label))</a>";
+    }
+    return out + "</nav>";
+  }
+
+  string doc_page(DocPage p) {
+    string aside = "<aside class=\"docs-side\" aria-label=\"Documentation\"><nav aria-label=\"Documentation\">\(nav_html(p.nav))</nav></aside>";
+    string menu = "<details class=\"docs-menu\"><summary>Docs contents</summary><nav aria-label=\"Documentation\">\(nav_html(p.nav))</nav></details>";
+    string edit = p.edit.len > 0 ? "<p class=\"edit\"><a href=\"\(p.edit)\">Edit this page on GitHub</a></p>" : "";
+    return "<div class=\"wrap docs\">\n" + aside + "\n<div class=\"docs-main\">\n" + menu
+      + "\n<article class=\"prose\">\n\n" + p.body + "\n</article>\n" + pager(p) + "\n" + edit + "\n</div>\n" + toc_html(p.headings) + "\n</div>";
+  }
+}

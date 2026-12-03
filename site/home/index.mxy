@@ -1,0 +1,21 @@
+// The home page: what it is, where it runs, two real programs with their
+// windows, and how to build it.
+#include "../layout/index.mxy"
+#include "hero.mxy"
+#include "platforms.mxy"
+#include "examples.mxy"
+#include "build.mxy"
+
+namespace home {
+  void build_page(site::Config c, assets::Assets a) {
+    string main = [hero(c), platforms(), examples(c, a), build()].join("\n");
+    util::write(c, "/index.html", layout::shell(c, a, layout::Shell{
+      .path = "/",
+      .title = site::name(),
+      .description = "Moxy UI is a desktop UI library for Moxy: views that build element trees, layout, text, controls and GPU drawing on macOS, Linux, Windows and the browser.",
+      .section = "home",
+      .body_class = "home",
+      .main = main,
+    }));
+  }
+}

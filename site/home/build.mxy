@@ -1,0 +1,23 @@
+// Getting it: the commands the tutorials use, and the manifest of a project
+// that depends on it.
+#include "../config.mxy"
+
+namespace home {
+  string build() {
+    string gh = site::github();
+    string get = "git clone --recursive \\\n  https://github.com/moxylang/moxy\ngit clone \(gh)\nmake -C moxy  # the compiler\ncd ui\nmake          # needs Rust 1.85+\nmake test";
+    string run = "../moxy/build/moxy build -Isrc \\\n  examples/counter.mxy \\\n  -o build/examples/counter\n./build/examples/counter";
+    string dep = "dependencies:\n  moxyui:\n    path: \"../ui\"";
+    return "<section class=\"install\" id=\"build\" aria-labelledby=\"build-title\">\n"
+      "<div class=\"wrap\">\n"
+      "<h2 id=\"build-title\">Build</h2>\n"
+      "<div class=\"install-grid\">\n"
+      "\(panel(Panel{ .label = "Get the code", .lang = "sh", .code = get, .cls = "src" }))\n"
+      "\(panel(Panel{ .label = "Run an example (macOS)", .lang = "sh", .code = run, .cls = "src" }))\n"
+      "\(panel(Panel{ .label = "moxy.yaml in your project", .lang = "yaml", .code = dep, .cls = "src" }))\n"
+      "</div>\n"
+      "<p class=\"note\">Moxy UI builds with the compiler from a <code>moxy</code> checkout next to it. On macOS a project also links the frameworks and the SVG library that ui's <code>moxy.yaml</code> lists. Linux and Windows need more packages: see <a href=\"/docs/building.html\">Building</a>.</p>\n"
+      "</div>\n"
+      "</section>";
+  }
+}

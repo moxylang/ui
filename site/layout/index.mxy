@@ -1,0 +1,68 @@
+// The document every page shares: head, header, footer. Pages pass their own
+// <main>; links are root-relative because the site is served from a domain root.
+#include "std/base64.mxy"
+#include "header.mxy"
+#include "footer.mxy"
+
+namespace layout {
+  struct Shell {
+    string path; // the URL path, "/docs/tutorial/window.html"
+    string title;
+    string description;
+    string section;
+    string main;
+    string body_class;
+  }
+
+  // read before the stylesheet paints, so a saved theme doesn't flash
+  string theme_js() { return "try{var t=localStorage.getItem(\"theme\");if(t===\"light\"||t===\"dark\")document.documentElement.dataset.theme=t}catch(e){}"; }
+
+  // nothing loads from another origin; the one inline script is allowed by its hash
+  string csp() {
+    string sha = base64_encode_bytes(sha256(theme_js()));
+    return [
+      "default-src 'self'",
+      "script-src 'self' 'sha256-\(sha)'",
+      "style-src 'self'",
+      "img-src 'self'",
+      "connect-src 'self'",
+      "base-uri 'none'",
+      "form-action 'self'",
+      "object-src 'none'",
+    ].join("; ");
+  }
+
+  string shell(site::Config c, assets::Assets a, Shell s) {
+    string title = s.title == site::name() ? s.title : "\(s.title) · Moxy UI";
+    string url = site::origin() + s.path;
+    string body = s.body_class.len > 0 ? " class=\"\(s.body_class)\"" : "";
+    return "<!doctype html>\n"
+      "<html lang=\"en\">\n"
+      "<head>\n"
+      "<meta charset=\"utf-8\">\n"
+      "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+      "<meta http-equiv=\"Content-Security-Policy\" content=\"\(csp())\">\n"
+      "<title>\(util::esc(title))</title>\n"
+      "<meta name=\"description\" content=\"\(util::esc(s.description))\">\n"
+      "<meta name=\"theme-color\" content=\"#0b0f18\">\n"
+      "<link rel=\"canonical\" href=\"\(url)\">\n"
+      "<meta property=\"og:title\" content=\"\(util::esc(title))\">\n"
+      "<meta property=\"og:description\" content=\"\(util::esc(s.description))\">\n"
+      "<meta property=\"og:type\" content=\"website\">\n"
+      "<meta property=\"og:url\" content=\"\(url)\">\n"
+      "<link rel=\"icon\" type=\"image/png\" href=\"\(a.favicon)\">\n"
+      "<script>\(theme_js())</script>\n"
+      "<link rel=\"stylesheet\" href=\"\(a.css)\">\n"
+      "</head>\n"
+      "<body\(body)>\n"
+      "<a class=\"skip\" href=\"#main\">Skip to content</a>\n"
+      "\(header(a, s.section))\n"
+      "<main id=\"main\">\n"
+      "\(s.main)\n"
+      "</main>\n"
+      "\(footer(c))\n"
+      "<script type=\"module\" src=\"\(a.site)\"></script>\n"
+      "</body>\n"
+      "</html>\n";
+  }
+}

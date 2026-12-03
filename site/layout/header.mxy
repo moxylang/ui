@@ -1,0 +1,35 @@
+// The top bar: the wordmark, the site's sections, and the theme switch.
+// Wide screens get the links in a row; narrow ones get the same links behind
+// a labelled menu.
+#include "../assets/index.mxy"
+
+namespace layout {
+  // the section a page belongs to: "home", "tutorial", "docs", or "" for none
+  string nav(string current) {
+    string[][] links = [
+      ["tutorial", "/docs/tutorial/", "Tutorials"],
+      ["docs", "/docs/", "Docs"],
+      ["moxy", site::moxy(), "Moxy"],
+      ["github", site::github(), "GitHub"],
+    ];
+    string out = "";
+    for l in links {
+      out += "<a href=\"\(l[1])\"" + (l[0] == current ? " aria-current=\"page\"" : "") + ">\(l[2])</a>";
+    }
+    return out;
+  }
+
+  string header(assets::Assets a, string current) {
+    string home = current == "home" ? " aria-current=\"page\"" : "";
+    long w = mark::width() * 4;
+    string size = "width=\"\(w)\" height=\"28\"";
+    return "<header class=\"top\">\n"
+      "<div class=\"wrap\">\n"
+      "<a class=\"brand\" href=\"/\"\(home)><img class=\"on-dark\" src=\"\(a.wordmark_dark)\" \(size) alt=\"Moxy UI\"><img class=\"on-light\" src=\"\(a.wordmark_light)\" \(size) alt=\"Moxy UI\"></a>\n"
+      "<nav class=\"sitenav\" aria-label=\"Site\">\(nav(current))</nav>\n"
+      "<details class=\"menu\"><summary>Menu</summary><nav aria-label=\"Site\">\(nav(current))</nav></details>\n"
+      "<button class=\"theme\" type=\"button\" data-theme-toggle hidden aria-label=\"Switch to the light theme\">Light</button>\n"
+      "</div>\n"
+      "</header>";
+  }
+}

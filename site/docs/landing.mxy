@@ -1,0 +1,27 @@
+// /docs/: where to start, then every page by group.
+#include "../layout/index.mxy"
+#include "page.mxy"
+
+namespace docs {
+  string landing(site::Config c, assets::Assets a, NavGroup[] nav, Group[] all, map[string, string] titles) {
+    map[string, string] blurb = blurbs();
+    string[] groups_html = [];
+    for g in all {
+      string[] rows = [];
+      for p in g.pages {
+        if (!titles.has(p)) continue;
+        string dd = blurb.has(p) ? "<dd>\(util::esc(blurb[p]))</dd>" : "";
+        rows.push("<dt><a href=\"\(url(out_path(p)))\">\(util::esc(titles[p]))</a></dt>\(dd)");
+      }
+      groups_html.push("<h2 id=\"\(g.title.lower())\">\(util::esc(g.title))</h2>\n<dl class=\"index\">\n\(rows.join("\n"))\n</dl>");
+    }
+    string body = "<h1 id=\"docs\">Documentation</h1>\n<p class=\"lede\">New to Moxy UI: start with <a href=\"/docs/tutorial/window.html\">your first window</a>. Looking something up: the <a href=\"/docs/framework.html\">framework reference</a>. New to Moxy itself: the <a href=\"\(site::moxy())/docs/\">Moxy docs</a>.</p>\n" + groups_html.join("\n");
+    return layout::shell(c, a, layout::Shell{
+      .path = "/docs/",
+      .title = "Documentation",
+      .description = "Moxy UI tutorials and the framework reference: windows, layout, controls, text, painting and testing.",
+      .section = "docs",
+      .main = doc_page(DocPage{ .body = body, .nav = nav, .headings = [] }),
+    });
+  }
+}

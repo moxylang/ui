@@ -1,0 +1,49 @@
+/* code blocks and the panels around compiler output */
+pre {
+  margin: 0;
+  padding: 12px 16px;
+  overflow-x: auto;
+  font-size: var(--code-size);
+  line-height: var(--code-line);
+  tab-size: 4;
+  -webkit-overflow-scrolling: touch;
+}
+pre code { font-size: inherit; }
+
+.t-k { color: var(--ice); }
+.t-t { color: var(--k-type); font-weight: 600; }
+.t-s, .t-n, .t-l { color: var(--k-string); }
+.t-c { color: var(--k-comment); font-style: italic; }
+.t-p { color: var(--ice); }
+.t-h { color: var(--dim); }
+.d-add { display: inline-block; min-width: 100%; color: var(--ink); box-shadow: inset 3px 0 0 var(--add); background: color-mix(in srgb, var(--add) 9%, transparent); }
+.d-del { display: inline-block; min-width: 100%; color: var(--del); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--del) 60%, transparent); }
+.d-del span { color: inherit; }
+
+/* a panel: a head with the command that made it, and a body */
+.panel { min-width: 0; margin: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+.panel-head {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 16px;
+  min-height: 38px; padding: 8px 16px;
+  border-bottom: 1px solid var(--line); background: var(--raise);
+}
+.panel-head .label { color: var(--dim); }
+.panel-foot { padding: 8px 16px; border-top: 1px solid var(--line); color: var(--dim); font: 12.5px/1.5 var(--mono); }
+
+/* output written by the compiler or a tool: scanlines on the dark ground,
+   line-printer bands on the light one. Source you write gets neither. */
+.out { position: relative; }
+.out pre {
+  background-image: repeating-linear-gradient(180deg, transparent 0 calc(var(--code-line) * 3), var(--band) calc(var(--code-line) * 3) calc(var(--code-line) * 6));
+  background-position: 0 12px;
+  background-attachment: local;
+}
+.out::after {
+  content: "";
+  position: absolute; inset: 0;
+  pointer-events: none;
+  background: repeating-linear-gradient(180deg, transparent 0 2px, var(--scan) 2px 3px);
+}
+
+/* docs code blocks */
+.prose pre { margin: 20px 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }

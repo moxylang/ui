@@ -1,0 +1,46 @@
+// Screenshots in the docs. moxy.codes' renderer has no images, so a line that
+// is only `![alt](path)` is swapped for a placeholder before rendering and
+// for a <figure> after. The path is relative to the markdown file, as GitHub
+// reads it.
+#include "../assets/index.mxy"
+#include "paths.mxy"
+
+namespace docs {
+  struct Figures {
+    string text; // the markdown with placeholders
+    string[] html; // one figure per placeholder
+  }
+
+  string placeholder(long i) { return "MOXYUIFIGURE\(i)"; }
+
+  string figure(assets::Image img, string alt) {
+    return "<figure class=\"shot\"><img src=\"\(img.url)\" width=\"\(img.width)\" height=\"\(img.height)\" alt=\"\(util::esc(alt))\" loading=\"lazy\"></figure>";
+  }
+
+  Figures figures(assets::Assets a, string src, string text) {
+    string[] lines = [];
+    string[] html = [];
+    bool fenced = false;
+    for line in text.split("\n") {
+      string t = line.trim();
+      if (t.starts_with("```")) fenced = !fenced;
+      long mid = t.find("](");
+      if (fenced || !t.starts_with("![") || !t.ends_with(")") || mid < 0) {
+        lines.push(line);
+        continue;
+      }
+      string alt = t.slice(2, mid);
+      string target = util::normalize(dirname(src) + "/" + t.slice(mid + 2, t.len - 1));
+      if (!a.images.has(target)) panic("\(src): no image \(target) (images live in docs/images)");
+      lines.push(placeholder(html.len));
+      html.push(figure(a.images[target], alt));
+    }
+    return Figures{ .text = lines.join("\n"), .html = html };
+  }
+
+  string place(Figures f, string html) {
+    string out = html;
+    for i, fig in f.html { out = out.replace("<p>\(placeholder(i))</p>", fig); }
+    return out;
+  }
+}

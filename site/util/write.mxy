@@ -1,0 +1,25 @@
+// Writes a file under the output directory, creating folders as needed.
+#include "../config.mxy"
+
+namespace util {
+  void write(site::Config c, string path, string data) {
+    string file = path_join(c.out, path.starts_with("/") ? path.slice(1, path.len) : path);
+    fs::mkdir_all(path_parent(file)!).unwrap();
+    fs::write_text(file, data).unwrap();
+  }
+
+  // the total size of the files under dir, in bytes
+  long long size(string dir) {
+    long long n = 0;
+    for e in fs::walk_all(dir).unwrap() {
+      if (e.kind == fs::FileKind::File) n += fs::metadata(e.path).unwrap().size;
+    }
+    return n;
+  }
+
+  // p relative to the current directory, for messages
+  string relative(string p) {
+    string here = fs::current_dir().unwrap() + "/";
+    return p.starts_with(here) ? p.slice(here.len, p.len) : p;
+  }
+}

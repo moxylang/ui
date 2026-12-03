@@ -1,0 +1,65 @@
+// The order and grouping of the docs sidebar. A page that isn't listed here
+// still gets built; it lands in "More" so nothing is silently dropped.
+
+namespace docs {
+  struct Group {
+    string title;
+    string[] pages;
+  }
+
+  Group[] groups() {
+    return [
+      Group{
+        .title = "Tutorials",
+        .pages = [
+          "docs/tutorial/README.md",
+          "docs/tutorial/window.md",
+          "docs/tutorial/state.md",
+          "docs/tutorial/layout.md",
+          "docs/tutorial/lists.md",
+          "docs/tutorial/input.md",
+        ],
+      },
+      Group{
+        .title = "Reference",
+        .pages = ["docs/framework.md", "docs/building.md", "docs/platforms.md", "docs/web.md", "docs/upstream.md"],
+      },
+    ];
+  }
+
+  map[string, string] labels() {
+    return {
+      "docs/tutorial/README.md": "All tutorials",
+      "docs/tutorial/window.md": "Your first window",
+      "docs/tutorial/state.md": "State and events",
+      "docs/tutorial/layout.md": "Layout",
+      "docs/tutorial/lists.md": "Lists and scrolling",
+      "docs/tutorial/input.md": "Text input",
+      "docs/framework.md": "Framework",
+      "docs/building.md": "Building",
+      "docs/platforms.md": "Platforms",
+      "docs/web.md": "WebGPU renderer",
+      "docs/upstream.md": "Upstream coverage",
+    };
+  }
+
+  // one line each for the docs landing page
+  map[string, string] blurbs() {
+    return {
+      "docs/tutorial/README.md": "Five short programs, from an empty window to a text field and a list.",
+      "docs/tutorial/window.md": "Get the code, build an example, and open a window with a line of text.",
+      "docs/tutorial/state.md": "A counter: state in a ref struct, buttons, and invalidate.",
+      "docs/tutorial/layout.md": "Rows, columns, sizes, padding, gaps, alignment and grids.",
+      "docs/tutorial/lists.md": "A scrolling column, and a virtual list of 100,000 rows.",
+      "docs/tutorial/input.md": "A text field, a key binding, and a list that grows.",
+      "docs/framework.md": "The whole API, area by area: windows, layout, controls, text, painting, animation, testing.",
+      "docs/building.md": "Toolchains and packages for macOS, Linux and Windows.",
+      "docs/platforms.md": "What each backend uses for windows, text and drawing.",
+      "docs/web.md": "The experimental WebGPU build for browsers.",
+      "docs/upstream.md": "The GPUI sources the port tracks.",
+    };
+  }
+
+  // the header section a page belongs to
+  string section_of(string src) { return src.starts_with("docs/tutorial/") ? "tutorial" : "docs"; }
+}

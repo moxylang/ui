@@ -1,0 +1,13 @@
+// What this generator borrows from moxy.codes' generator in the sibling moxy
+// checkout (the one whose compiler builds this repository): the markdown
+// renderer, the code highlighter, the PNG writer and wordmark font, CSS
+// minifying, and small string helpers. None of these read moxy's config.
+#include "../../moxy/site/markdown/index.mxy"
+#include "../../moxy/site/markdown/code.mxy"
+#include "../../moxy/site/util/html.mxy"
+#include "../../moxy/site/util/text.mxy"
+#include "../../moxy/site/util/url.mxy"
+#include "../../moxy/site/pixel/font.mxy"
+#include "../../moxy/site/pixel/png.mxy"
+#include "../../moxy/site/assets/css.mxy"
+#include "../../moxy/site/home/panel.mxy"

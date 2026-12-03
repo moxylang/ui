@@ -1,0 +1,34 @@
+// The two programs from the README, read from examples/ when the site is
+// built, each next to a screenshot of its window.
+#include "../assets/index.mxy"
+
+namespace home {
+  string shot(assets::Assets a, string name, string alt) {
+    assets::Image img = a.images["docs/images/\(name).png"];
+    return "<figure class=\"shot\"><img src=\"\(img.url)\" width=\"\(img.width)\" height=\"\(img.height)\" alt=\"\(util::esc(alt))\"><figcaption class=\"label\">The window on macOS</figcaption></figure>";
+  }
+
+  string example(site::Config c, assets::Assets a, string name, string title, string text, string alt, string tutorial) {
+    string code = fs::read_text(path_join(c.root, "examples/\(name).mxy")).unwrap().trim();
+    string src = panel(Panel{ .label = "examples/\(name).mxy", .meta = "\(count(code)) lines", .lang = "mxy", .code = code, .cls = "src" });
+    return "<div class=\"example\">\n"
+      "<h3>\(title)</h3>\n"
+      "<p>\(text) <a href=\"\(tutorial)\">The tutorial</a> goes through it line by line.</p>\n"
+      "<div class=\"example-grid\">\n\(src)\n\(shot(a, name, alt))\n</div>\n"
+      "</div>";
+  }
+
+  string examples(site::Config c, assets::Assets a) {
+    return "<section class=\"examples\" aria-labelledby=\"examples-title\">\n"
+      "<div class=\"wrap\">\n"
+      "<h2 id=\"examples-title\">Two programs</h2>\n"
+      + example(c, a, "hello", "Hello",
+        "A window and a line of text. The view is the closure passed to <code>open_window</code>; it returns the root element.",
+        "A dark blue window with the text \"Hello from Moxy\"", "/docs/tutorial/window.html") + "\n"
+      + example(c, a, "counter", "A counter",
+        "State is a <code>ref struct</code> the view reads. A button's action changes it and calls <code>invalidate</code>, and the window builds the view again.",
+        "The counter window after three clicks", "/docs/tutorial/state.html") + "\n"
+      + "</div>\n"
+      "</section>";
+  }
+}

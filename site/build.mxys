@@ -1,0 +1,22 @@
+#!/usr/bin/env moxy
+// Builds the static site for ui.moxy.codes into site/dist (or the directory given):
+//   ../moxy/build/moxy site/build.mxys [outdir]
+// It borrows moxy.codes' markdown renderer and highlighter from the sibling
+// moxy checkout (sibling.mxy), so that checkout has to be there.
+#include "std/fmt.mxy"
+#include "assets/index.mxy"
+#include "home/index.mxy"
+#include "docs/index.mxy"
+#include "notfound/index.mxy"
+
+site::Config c = site::config(args[0], args.len > 1 ? args[1] : "");
+if (fs::exists(c.out)) fs::remove_all(c.out).unwrap();
+
+assets::Assets a = assets::build(c);
+home::build_page(c, a);
+long pages = docs::build(c, a);
+notfound::build(c, a);
+util::write(c, "robots.txt", "User-agent: *\nAllow: /\n");
+if (pages < 0) return 1;
+
+print("built \(pages + 2) pages into \(util::relative(c.out)): \(fmt_fixed((double)util::size(c.out) / 1024.0, 1)) KiB");

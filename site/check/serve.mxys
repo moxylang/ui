@@ -1,0 +1,30 @@
+#!/usr/bin/env moxy
+// Serves dist/ on 127.0.0.1 the way moxy.codes' Caddy block does: clean
+// directory URLs and 404.html for anything missing. The URL-to-file rules come
+// from moxy's site/check, so this preview and production agree.
+//   ../moxy/build/moxy site/check/serve.mxys [port]
+#include "std/http.mxy"
+#include "../../../moxy/site/check/resolve.mxy"
+
+string root = path_normalize(path_join(path_parent(site::absolute(args[0]))!, "../dist"));
+string port = args.len > 1 ? args[1] : "4174";
+
+HttpServer srv = HttpServer::bind("127.0.0.1:\(port)").unwrap();
+srv.get("/*", (HttpRequest r) => {
+  if (check::needs_slash(root, r.path)) {
+    HttpResponse moved = HttpResponse::empty(308);
+    moved.set_header("Location", r.path + "/");
+    return moved;
+  }
+  string file = check::find(root, r.path);
+  if (file.len == 0) return HttpResponse::html(404, fs::read_text(path_join(root, "404.html")).unwrap_or(""));
+  HttpResponse ok = HttpResponse::empty(200);
+  ok.body = fs::read_text(file).unwrap();
+  ok.set_header("Content-Type", check::content_type(file));
+  return ok;
+});
+print("serving \(root) at http://127.0.0.1:\(port)/");
+fflush(stdout);
+Future<int> running = http_serve(srv);
+int code = await running;
+return code;

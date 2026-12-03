@@ -1,0 +1,25 @@
+// 404.html, written as a compiler diagnostic, as moxy.codes' is. site.js
+// fills in the path.
+#include "../layout/index.mxy"
+
+namespace notfound {
+  void build(site::Config c, assets::Assets a) {
+    string main = "<div class=\"wrap notfound\">\n"
+      "<h1 class=\"visually-hidden\">Page not found</h1>\n"
+      "<figure class=\"panel out\">\n"
+      "<figcaption class=\"panel-head\"><span class=\"label path\">ui.moxy.codes</span><span class=\"label\">exit 404</span></figcaption>\n"
+      "<pre><code><span class=\"err\">error</span>: no page at this address\n"
+      "  --&gt; <span data-path>this URL</span>\n"
+      "   |\n"
+      "   = help: try one of these instead</code></pre>\n"
+      "</figure>\n"
+      "<ul class=\"notfound-links\">\n"
+      "<li><a href=\"/\">The home page</a></li>\n"
+      "<li><a href=\"/docs/tutorial/\">Tutorials</a></li>\n"
+      "<li><a href=\"/docs/framework.html\">Framework reference</a></li>\n"
+      "<li><a href=\"\(site::moxy())\">moxy.codes</a></li>\n"
+      "</ul>\n"
+      "</div>";
+    util::write(c, "404.html", layout::shell(c, a, layout::Shell{ .path = "/404.html", .title = "Page not found", .description = "There is no page at this address.", .main = main }));
+  }
+}

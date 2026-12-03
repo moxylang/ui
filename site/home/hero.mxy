@@ -1,0 +1,19 @@
+// The first screen: what Moxy UI is, and where to go next.
+#include "../config.mxy"
+
+namespace home {
+  string hero(site::Config c) {
+    return "<section class=\"hero\" aria-labelledby=\"hero-title\">\n"
+      "<div class=\"wrap\">\n"
+      "<div class=\"hero-text\">\n"
+      "<p class=\"label\">Native UI for Moxy <span aria-hidden=\"true\">/</span> \(c.version) <span aria-hidden=\"true\">/</span> MIT</p>\n"
+      "<h1 id=\"hero-title\">Moxy UI</h1>\n"
+      "<div class=\"hero-side\">\n"
+      "<p class=\"lede\">Moxy UI is a desktop UI library for <a href=\"\(site::moxy())\">Moxy</a>, the superset of C. A window's view is a function that builds a tree of elements, your state is ordinary Moxy values, and you call <code>invalidate</code> when it changes. Layout, text, controls, focus, scrolling and accessibility are written in Moxy, over each platform's own windows and GPU.</p>\n"
+      "<p class=\"actions\"><a class=\"btn primary\" href=\"/docs/tutorial/window.html\">Your first window</a><a class=\"btn\" href=\"/docs/\">Read the docs</a></p>\n"
+      "</div>\n"
+      "</div>\n"
+      "</div>\n"
+      "</section>";
+  }
+}

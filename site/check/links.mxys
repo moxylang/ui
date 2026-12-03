@@ -1,0 +1,140 @@
+#!/usr/bin/env moxy
+// Crawls the built site from / and checks that every internal link and
+// fragment resolves and every asset exists, answering each URL the way the
+// production server would (moxy's site/check/resolve.mxy). External links are
+// listed, not fetched. This is moxy.codes' checker with this site's entry points.
+//   ../moxy/build/moxy site/check/links.mxys
+#include "../../../moxy/site/check/resolve.mxy"
+
+struct Page {
+  bool found;
+  string[] ids;
+  string[] links;
+}
+
+// the values of ` name="..."` attributes for any of the names
+string[] attributes(string html, string[] names) {
+  string[] out = [];
+  for (long i = 0; i < html.len; i++) {
+    if (!md::is_space(md::at(html, i))) continue;
+    for n in names {
+      string key = n + "=\"";
+      if (!md::starts_at(html, i + 1, key)) continue;
+      long a = i + 1 + key.len;
+      long b = a;
+      while (b < html.len && html[b] != '"') b++;
+      if (b < html.len && b > a) out.push(html.slice(a, b));
+    }
+  }
+  return out;
+}
+
+Page load(string root, string url) {
+  string file = check::find(root, url);
+  // a directory without its slash is redirected, and fetch follows it
+  if (file.len == 0 && check::needs_slash(root, url)) file = check::find(root, url + "/");
+  if (file.len == 0) return Page{ .found = false, .ids = [], .links = [] };
+  if (!file.ends_with(".html")) return Page{ .found = true, .ids = [], .links = [] };
+  string html = fs::read_text(file).unwrap();
+  string[] links = [];
+  for l in attributes(html, ["href", "src", "data-wasm"]) { links.push(l.replace("&amp;", "&")); }
+  return Page{ .found = true, .ids = attributes(html, ["id"]), .links = links };
+}
+
+// a link resolved against the page it is on: the path and the fragment
+string[] resolve(string from, string link) {
+  string l = link;
+  string hash = "";
+  long h = l.find("#");
+  if (h >= 0) {
+    hash = l.slice(h + 1, l.len);
+    l = l.slice(0, h);
+  }
+  long q = l.find("?");
+  if (q >= 0) l = l.slice(0, q);
+  string path = from;
+  if (l.starts_with("/")) {
+    path = l;
+  } else if (l.len > 0) {
+    long slash = from.len - 1;
+    while (slash > 0 && from[slash] != '/') slash--;
+    path = from.slice(0, slash + 1) + l;
+  }
+  // "." and ".." segments, as the URL parser removes them
+  string[] out = [];
+  string[] parts = path.split("/");
+  for i in 0..parts.len {
+    string p = parts[i];
+    bool last = i == parts.len - 1;
+    if (p == "." || p == "..") {
+      if (p == ".." && out.len > 1) out.pop();
+      if (last) out.push("");
+      continue;
+    }
+    if (p.len == 0 && i > 0 && !last) continue;
+    out.push(p);
+  }
+  string norm = out.join("/");
+  if (!norm.starts_with("/")) norm = "/" + norm;
+  return [norm, hash];
+}
+
+string root = path_normalize(path_join(path_parent(site::absolute(args[0]))!, "../dist"));
+if (!fs::is_dir(root)) {
+  print("no \(root): build the site first");
+  return 1;
+}
+
+map[string, Page] pages = {};
+string[] queue = ["/", "/404.html", "/robots.txt"];
+map[string, bool] seen = {};
+for q in queue { seen[q] = true; }
+map[string, bool] external = {};
+string[] broken = [];
+
+long next = 0;
+while (next < queue.len) {
+  string from = queue[next];
+  next++;
+  if (!pages.has(from)) pages[from] = load(root, from);
+  Page page = pages[from];
+  if (!page.found && from != "/404.html") broken.push("\(from): HTTP 404");
+  for link in page.links {
+    if (link.starts_with("//") || link.starts_with("http://") || link.starts_with("https://")) {
+      external[link] = true;
+      continue;
+    }
+    if (link.starts_with("mailto:") || link.starts_with("data:")) continue;
+    string[] u = resolve(from, link);
+    if (!pages.has(u[0])) pages[u[0]] = load(root, u[0]);
+    Page target = pages[u[0]];
+    if (!target.found) broken.push("\(from) -> \(link): HTTP 404");
+    else if (u[1].len > 0 && !target.ids.contains(util::decode(u[1]))) broken.push("\(from) -> \(link): no #\(u[1])");
+    if (!seen.has(u[0])) {
+      seen[u[0]] = true;
+      queue.push(u[0]);
+    }
+  }
+}
+
+// external links by host, in the order first seen
+map[string, int] hosts = {};
+for e in external.keys() {
+  string rest = e.slice(e.find("//") + 2, e.len);
+  long end = 0;
+  while (end < rest.len && rest[end] != '/' && rest[end] != '?' && rest[end] != '#') end++;
+  string host = rest.slice(0, end);
+  hosts[host] = hosts.get_or(host, 0) + 1;
+}
+string[] counts = [];
+for h in hosts.keys() { counts.push("\(h) \(hosts[h])"); }
+print("\(pages.len) URLs checked, \(external.len) external links (not fetched): \(counts.join(", "))");
+if (broken.len > 0) {
+  string[] unique = [];
+  for b in broken {
+    if (!unique.contains(b)) unique.push(b);
+  }
+  print("\(unique.len) broken:\n  \(unique.join("\n  "))");
+  return 1;
+}
+print("no broken links");

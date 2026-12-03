@@ -1,0 +1,74 @@
+// The wordmark and favicon, drawn with moxy.codes' 5x7 pixel font so the two
+// sites match: "moxy ui_" in ink, with "ui" and the cursor in the accent.
+#include "../sibling.mxy"
+
+namespace mark {
+  // the letters moxy.codes' font doesn't have; "@" marks accent pixels
+  string[] glyph(char c) {
+    if (c == 'u') return ["@...@", "@...@", "@...@", "@..@@", ".@@.@", ".....", "....."];
+    if (c == 'i') return ["@", ".", "@", "@", "@", ".", "."];
+    if (c == ' ') return ["..", "..", "..", "..", "..", "..", ".."];
+    return pixel::glyph(c);
+  }
+
+  string[] bitmap(string word) {
+    string[] rows = ["", "", "", "", "", "", ""];
+    for i in 0..word.len {
+      string[] g = glyph(word[i]);
+      for r in 0..7 { rows[r] += (i > 0 ? "." : "") + g[r]; }
+    }
+    return rows;
+  }
+
+  int hexval(char c) { return c <= '9' ? c - '0' : (c | 32) - 'a' + 10; }
+
+  pixel::Rgba hex(string h) {
+    u8 v[3];
+    for i in 0..3 { v[i] = (u8)(hexval(h[1 + 2 * i]) * 16 + hexval(h[2 + 2 * i])); }
+    return pixel::Rgba{ .r = v[0], .g = v[1], .b = v[2], .a = 255 };
+  }
+
+  int[][] indices(string[] rows, int rest) {
+    int[][] out = [];
+    for r in rows {
+      int[] line = [];
+      for i in 0..r.len { line.push(r[i] == '#' ? 1 : r[i] == '@' ? 2 : rest); }
+      out.push(line);
+    }
+    return out;
+  }
+
+  string clear_png(string[] rows, string ink, string accent) {
+    pixel::Rgba clear = pixel::Rgba{ .r = 0, .g = 0, .b = 0, .a = 0 };
+    return pixel::png(indices(rows, 0), [clear, hex(ink), hex(accent)]);
+  }
+
+  string wordmark(bool light) {
+    string[] rows = bitmap("moxy ui_");
+    return light ? clear_png(rows, "#1a1f2b", "#9a4d00") : clear_png(rows, "#e2e8f3", "#ffb14e");
+  }
+
+  // the width of the wordmark in bitmap pixels, for the img tag
+  long width() { return bitmap("moxy ui_")[0].len; }
+
+  // "ui" in amber on the dark ground, scaled to 32x32
+  string favicon() {
+    // "u" and "i" have no descenders, so centre the top five rows
+    string[] rows = bitmap("ui");
+    long w = rows[0].len;
+    long k = 4;
+    long left = (32 - w * k) / 2;
+    long top = (32 - 5 * k) / 2;
+    string[] out = [];
+    for y in 0..32 {
+      string line = "";
+      for x in 0..32 {
+        bool inside = y >= top && x >= left && (y - top) / k < 5 && (x - left) / k < w;
+        line += inside ? string(rows[(y - top) / k][(x - left) / k]) : ".";
+      }
+      out.push(line);
+    }
+    pixel::Rgba clear = pixel::Rgba{ .r = 0, .g = 0, .b = 0, .a = 0 };
+    return pixel::png(indices(out, 3), [clear, hex("#e2e8f3"), hex("#ffb14e"), hex("#0b0f18")]);
+  }
+}

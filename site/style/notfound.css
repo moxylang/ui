@@ -1,0 +1,5 @@
+/* the 404 page, as on moxy.codes */
+.notfound { padding-top: 56px; max-width: 760px; }
+.notfound .err { color: var(--amber); font-weight: 700; }
+.notfound-links { margin: 24px 0 0; padding: 0; list-style: none; display: grid; gap: 4px; }
+.notfound-links a { display: inline-block; padding: 8px 0; }
