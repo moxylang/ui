@@ -1,0 +1,3 @@
+# GitHub has no Moxy language yet: highlight Moxy as C, its base language
+*.mxy  linguist-language=C
+*.mxys linguist-language=C
