@@ -94,7 +94,7 @@ namespace ui {
     return request;
   }
 
-  bool cancel_idle_sleep(IdleSleepRequest request) {
+  bool cancel_idle_sleep(IdleSleepRequest? request) {
     App? app = running;
     if (app == null || request == null || !app.idle_sleep_requests.has(request.id) ||
         app.idle_sleep_requests[request.id] != request) return false;
