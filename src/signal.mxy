@@ -39,8 +39,20 @@ namespace ui {
     }
   }
 
+  // the view runs again on every rebuild, so a watch there subscribes once per rebuild
+  static void warn_watch_in_view() {
+#ifndef NDEBUG
+    static bool warned;
+    if (collecting_entities == null || warned) return;
+    warned = true;
+    eprintln("moxy ui: watch called inside a view or draw; each call adds another subscription, " +
+      "so call it once where the window is opened");
+#endif
+  }
+
   Subscription? watch(Window? window, Signal? source) {
     if (window == null || window.closed) return null;
+    warn_watch_in_view();
     Observer observer = Observer{ .window = window };
     Subscription? subscription = observe(source, () => {
       Window? target = observer.window;

@@ -71,8 +71,12 @@ build of the view passes the new one to `text_field`.
 
 `bind(window, key, modifiers, action)` runs an action when a key is pressed in
 the window. A one-line field does not use Return itself, so the key reaches
-the binding. For shortcuts with names, contexts and keymaps, see the Actions
-and keymaps entry in the [framework reference](../framework.md).
+the binding. The binding also runs before a focused button's own handling: with
+focus on Add, Return runs the binding rather than pressing the button, which
+here does the same thing, and Space still presses the button. A text area
+would keep Return for new lines. For shortcuts with names, contexts and
+keymaps, see the Actions and keymaps entry in the
+[framework reference](../framework.md).
 
 ## The list
 

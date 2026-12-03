@@ -74,7 +74,9 @@ is pressed, and which one has keyboard focus.
 fills for hover and press, the border, and the accent used for focus.
 
 The action runs when the button is clicked. Tab moves keyboard focus between
-the two buttons, and Space or Return presses the focused one.
+the two buttons, and Space or Return presses the focused one. A window shortcut
+on one of those keys takes it from the button instead; [Text input](input.md)
+binds Return that way.
 
 ## Invalidate
 

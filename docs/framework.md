@@ -2,7 +2,12 @@
 
 - **Windows and state** use `run`, `open_window`, retained Moxy `ref struct`
   state, and explicit `invalidate` calls. `signal`, `observe`, and `watch`
-  propagate state changes across windows. `after` schedules work on the UI loop.
+  propagate state changes across windows. `watch(window, source)` invalidates
+  the window each time the signal fires, until the window closes. Call `watch`
+  and `observe` once, after `open_window` or where you build your state, never
+  inside the view: the view runs on every rebuild, and each call adds another
+  subscription. A debug build prints a warning the first time `watch` runs
+  inside a view or draw. `after` schedules work on the UI loop.
   `on_next_frame(window, callback)` requests one frame and runs the callback
   with the window and monotonic frame time in seconds before layout and painting.
   Call `invalidate` if the callback changes the view. Callbacks added while a
@@ -103,7 +108,13 @@
   tracks. Tracks accept points, percentages, intrinsic sizes, fractions, and
   `minmax` or `fit_content` limits. Set implicit track sizes, separate gaps,
   row or column auto-flow, dense placement, and auto-fit or auto-fill on
-  `style.grid`. Use `grid_place(item, rows, columns)` for placements and spans. Grid lines start at
+  `style.grid`, a `GridTemplate?`. `grid_tracks` fills it in, so change it with
+  `style.grid!.`, as in `cells.style.grid!.auto_rows = [track(grid_px(30))]`.
+  `grid(n)` leaves it null and keeps its count in `style.columns`. Assigning a
+  `GridTemplate` replaces those equal columns with the template's tracks, so
+  for template options on equal columns use `grid_tracks` with `n` tracks of
+  `fr(1)`. `style.gap`, `style.row_gap`, and `style.column_gap` work on both.
+  Use `grid_place(item, rows, columns)` for placements and spans. Grid lines start at
   1, negative numbers count from the end, and 0 leaves placement automatic.
   For a scrollable grid with wrapping labels, use `track(max_content())` for
   implicit rows. Set a minimum height on the controls to keep short rows large
@@ -112,6 +123,12 @@
 - **Controls** provide buttons, toggles, sliders, and text editing. Give each
   interactive element a stable, unique ID within its window. `bind` connects a
   physical key and modifiers to an action.
+  A key press goes first to keymap bindings (`bind_action`, `bind_app_action`),
+  then to Tab and Escape handling, the focused element's `on_event`, the
+  window's `bind` shortcuts, and last to the focused control's default, where
+  Space or Return presses a focused button. A `bind` on Space or Return runs
+  instead of pressing the focused button. A text area keeps Return, since it
+  handles the key in its own `on_event`.
   `tab_index` orders stops by ascending index and keeps tree order for ties.
   `tab_group` gives its children a local index order. `tab_stop(element, false)`
   skips the element during traversal while allowing programmatic focus.
@@ -571,6 +588,12 @@
   It composes with the canvas clip and opacity. `SvgStyle` supports the same
   appearance settings when tinting or transforming an SVG. Style changes
   reuse the cached image texture and preserve animation timing.
+- **Image elements** from `image(source, height, radius, fit)`,
+  `styled_image(source, height, style)`, `svg`, and `svg_data` set only a
+  height. They have no width of their own, so they stretch across a column but
+  are zero wide in a `row()` and draw nothing there. Give one a width with
+  `style.width`, a ratio with `style.aspect_ratio` (height times ratio), or
+  `grow`, or use `intrinsic_image`, which takes its width from the source.
 - **Image fitting** applies to bitmap images, SVGs, and surfaces. `Stretch`
   fills the box independently on each axis. `Contain` fits the whole source
   inside the box, and `Cover` fills the box with a centered crop. `ScaleDown`
@@ -691,6 +714,8 @@
 - **Headless apps** use `run_headless(scenario)` to exercise the normal app,
   window, focus, action, and entity APIs with virtual windows and an isolated
   clipboard. The runner closes its windows and returns the scenario's status.
+  On macOS, `moxy test` runs such tests in a project that depends on ui as
+  well as in ui itself; see [Building](building.md).
   Open windows with `open_window` and drive them with `test_click`,
   `test_dispatch`, `test_resize`, and `test_set_visible`.
   Use `test_click_at(window, point, button, modifiers)` to click at a window

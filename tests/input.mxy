@@ -160,8 +160,29 @@ static int check_simulated_input(App app) {
   return 0;
 }
 
+ref struct Presses {
+  int button;
+  int shortcut;
+}
+
+// a focused button presses on Space or Return only when no window bind takes the key
+static int check_bind_order(App app) {
+  Presses presses = Presses{};
+  Window window = open_window(app, WindowOptions{ .width = 200, .height = 80 }, (Window target) => {
+    return child(div(), button(target, "add", "Add", ControlTheme{}, () => { presses.button++; }));
+  })!;
+  focus(window, "add");
+  assert(test_keystrokes(window, "enter").unwrap() == 1 && presses.button == 1);
+  bind(window, KeyReturn, 0, () => { presses.shortcut++; });
+  assert(test_keystrokes(window, "enter").unwrap() == 1);
+  assert(presses.button == 1 && presses.shortcut == 1);
+  assert(test_keystrokes(window, "space").unwrap() == 1 && presses.button == 2);
+  return 0;
+}
+
 void main() {
   check_key_release();
+  assert(run_headless(check_bind_order) == 0);
   assert(run_headless(check_modifiers) == 0);
   assert(run_headless(check_keyboard_layout) == 0);
   assert(run_headless(check_simulated_input) == 0);

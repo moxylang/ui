@@ -51,6 +51,38 @@ dependencies:
     path: "../ui"
 ```
 
-On Linux and Windows, build the UI archive with Make and link it into your
-program. Native callers link the matching `libmoxysvg.a` and `libmoxyscene.a`
-after the UI archive.
+Build the Rust and scene libraries the `-L` flag points at with `make -C ../ui`
+first. A dependency's `cflags` and `ldflags` do not carry over to your project,
+which is why it repeats ui's. `moxy build` and `moxy run` in your project
+compile ui's platform sources (the `sources` in ui's `moxy.yaml`) into the
+program, and so do `moxy test` and `moxy build` or `moxy run` on a single file
+of the project, so a test that includes `ui.mxy` links. Tests and single files
+need a Moxy compiler newer than 0.4.0, which left those sources out.
+
+On Linux and Windows, ui's `moxy.yaml` does not list the platform sources.
+Build them into `libplatform.a` with `make -C ../ui platform`, compile ui's
+Moxy sources into your program by putting `../ui/src` on the include path, and
+link the platform archive, then `libmoxysvg.a` and `libmoxyscene.a`, then the
+system libraries. On Linux, with Wayland:
+
+```sh
+make -C ../ui platform
+mkdir -p build/linux
+../moxy/build/moxy emit -I../ui/src src/main.mxy -o build/linux/app.c
+cc -std=c11 -O2 build/linux/app.c ../ui/build/linux/libplatform.a \
+  ../ui/build/svg/release/libmoxysvg.a ../ui/build/svg/release/libmoxyscene.a \
+  $(pkg-config --libs x11 xrender xcursor xrandr xkbcommon gdk-pixbuf-2.0 atspi-2 gio-2.0 \
+    wayland-client wayland-cursor) -lm -pthread -o build/linux/app
+```
+
+With `MOXY_WAYLAND=0` the archive is in `build/linux-x11` and the Wayland
+packages drop out. On Windows it is in `build/windows/<target>`, the Rust
+libraries in `build/svg/<target>/release`, and the compiler and system
+libraries are `WINDOWS_CC`, `WINDOWS_CFLAGS` and `WINDOWS_LIBS` from
+`platform/windows/build.mk`.
+A Makefile can set `MOXY_UI_ROOT = ../ui` and include
+`../ui/platform/svg/build.mk` and `../ui/platform/linux/build.mk` (or
+`platform/windows/build.mk`) for `MOXY_NATIVE_LIBS`, `MOXY_LINUX_OUT`,
+`MOXY_UI_LIBS` and the Windows variables, as the Kitchen Sink's Makefile does.
+`make -C ui` alone builds `libmoxyui.a`, which already contains ui's Moxy code;
+it is for C programs, not for a Moxy program that includes `ui.mxy`.
