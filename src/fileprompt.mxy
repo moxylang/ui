@@ -1,0 +1,141 @@
+namespace ui {
+  struct PathPromptOptions {
+    string title;
+    string directory;
+    bool files;
+    bool directories;
+    bool multiple;
+  }
+
+  struct SavePathOptions {
+    string title;
+    string directory;
+    string suggested_name;
+  }
+
+  struct TestPathPrompt {
+    int id;
+    bool saving;
+    string title;
+    string directory;
+    string suggested_name;
+    bool files;
+    bool directories;
+    bool multiple;
+  }
+
+  ref struct PathPrompt {
+    weak Window window;
+    fn(Result<string[]>) complete;
+    string[] paths;
+    TestPathPrompt test;
+  }
+
+  enum PathFlags { PromptFiles = 1, PromptDirectories = 2, PromptMultiple = 4, PromptSave = 8 };
+  enum PathStatus { PromptItem = 1, PromptSelected, PromptCancelled, PromptError };
+
+  static int path_prompt_serial;
+
+  bool can_select_mixed_files_and_dirs() {
+    return headless_running() || mxp_prompt_mixed_paths() != 0;
+  }
+
+  static void prompt_path_result(int id, int status, const char *value) {
+    App? app = running;
+    if (app == null) return;
+    PathPrompt? prompt = app.path_prompts.has(id) ? app.path_prompts[id] : null;
+    if (prompt == null) return;
+    if (status == PromptItem) {
+      if (value != null) prompt.paths.push(string(value));
+      return;
+    }
+    app.path_prompts.remove(id);
+    Window? window = prompt.window;
+    if (window == null || window.closed || window.path_prompt != id) return;
+    window.path_prompt = 0;
+    begin_entities(app);
+    defer finish_entities(app);
+    if (status == PromptSelected) prompt.complete(Ok(prompt.paths));
+    else if (status == PromptCancelled) prompt.complete(Ok([]));
+    else prompt.complete(Err(value != null ? string(value) : "The file picker failed."));
+  }
+
+  static bool start_path_prompt(Window window, int flags, string title, string directory,
+    string name, fn(Result<string[]>) complete) {
+    if (window == null || window.closed || window.path_prompt != 0 ||
+        complete == null) return false;
+    App? app = window.app;
+    if (app == null || app != running || app.stopping) return false;
+    bool headless = managed_headless_window(window);
+    if (window.token == 0 && (!headless || app.quit_requested)) return false;
+    int id = ++path_prompt_serial;
+    PathPrompt prompt = PathPrompt{ .window = window, .complete = complete };
+    if (headless) prompt.test = TestPathPrompt{ .id = id, .saving = (flags & PromptSave) != 0,
+      .title = title, .directory = directory, .suggested_name = name,
+      .files = (flags & PromptFiles) != 0, .directories = (flags & PromptDirectories) != 0,
+      .multiple = (flags & PromptMultiple) != 0 };
+    window.path_prompt = id;
+    app.path_prompts[id] = prompt;
+    if (headless) return true;
+    if (mxp_prompt_paths(window.token, id, flags, title, directory, name, prompt_path_result) != 0)
+      return true;
+    app.path_prompts.remove(id);
+    window.path_prompt = 0;
+    return false;
+  }
+
+  bool prompt_for_paths(Window window, PathPromptOptions options, fn(Result<string[]>) complete) {
+    bool files = options.files || !options.directories;
+    if (files && options.directories && !can_select_mixed_files_and_dirs()) return false;
+    int flags = (files ? PromptFiles : 0) | (options.directories ? PromptDirectories : 0) |
+      (options.multiple ? PromptMultiple : 0);
+    return start_path_prompt(window, flags, options.title, options.directory, null, complete);
+  }
+
+  bool prompt_for_new_path(Window window, SavePathOptions options, fn(Result<string>) complete) {
+    if (complete == null) return false;
+    return start_path_prompt(window, PromptSave, options.title, options.directory,
+      options.suggested_name, (Result<string[]> result) => {
+        if (result.is_err()) { complete(Err(result.error())); return; }
+        string[] paths = result.unwrap();
+        complete(Ok(paths.len > 0 ? paths[0] : null));
+      });
+  }
+
+  void cancel_path_prompt(Window? window) {
+    if (window == null || window.path_prompt == 0) return;
+    int id = window.path_prompt;
+    window.path_prompt = 0;
+    App? app = window.app;
+    if (app != null) app.path_prompts.remove(id);
+    if (window.token != 0) mxp_cancel_path_prompt(id);
+  }
+
+  TestPathPrompt test_pending_path_prompt(Window window) {
+    if (!managed_headless_window(window) || window.closed || window.path_prompt == 0)
+      return TestPathPrompt{};
+    App? app = window.app;
+    if (app == null || app != running || app.stopping || app.quit_requested) return TestPathPrompt{};
+    PathPrompt? prompt = app.path_prompts.has(window.path_prompt)
+      ? app.path_prompts[window.path_prompt] : null;
+    return prompt != null ? prompt.test : TestPathPrompt{};
+  }
+
+  bool test_answer_path_prompt(Window window, int id, Result<string[]> answer) {
+    TestPathPrompt pending = test_pending_path_prompt(window);
+    if (id == 0 || id != pending.id) return false;
+    if (answer.is_err()) {
+      prompt_path_result(id, PromptError, answer.error());
+      return true;
+    }
+    string[] paths = answer.unwrap();
+    if (paths.len > 1 && !pending.multiple) return false;
+    for path in paths { if (!path.len) return false; }
+    App? app = window.app;
+    if (app == null) return false;
+    PathPrompt prompt = app.path_prompts[id];
+    prompt.paths = paths;
+    prompt_path_result(id, paths.len > 0 ? PromptSelected : PromptCancelled, null);
+    return true;
+  }
+}

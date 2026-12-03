@@ -1,0 +1,251 @@
+#include <stdint.h>
+#include <string.h>
+#include "../../src/utf8.mxy"
+#ifdef MX_WEB_THREADS
+#include <pthread.h>
+#endif
+
+extern void mxw_request_asset(uint32_t id, const char *path);
+extern const void *mxw_decode_asset(int vector, const uint8_t *bytes, size_t length, size_t *cost);
+extern void mxw_asset_retain(const void *asset);
+extern void mxw_asset_release(const void *asset);
+extern void mxw_asset_dimensions(const void *asset, float *size);
+
+enum WebAssetStatus { Missing, Loading, Ready, Failed }
+
+struct WebAssetResult {
+  WebAssetStatus status;
+  uint32_t id;
+  const void *asset;
+}
+
+ref struct WebAssetEntry {
+  string name;
+  uint32_t id;
+  WebAssetStatus status;
+  bool decoding;
+  size_t cost;
+  const void *asset;
+}
+
+static const int web_file_limit = 64;
+static const int web_inline_limit = 32;
+static const size_t web_path_limit = 8192;
+static const size_t web_file_bytes = 32 * 1024 * 1024;
+static const size_t web_inline_bytes = 8 * 1024 * 1024;
+static const size_t web_cache_bytes = 128 * 1024 * 1024;
+static uint32_t web_asset_sequence;
+static WebAssetEntry[] web_file_assets;
+static WebAssetEntry[] web_inline_assets;
+#ifdef MX_WEB_THREADS
+static pthread_mutex_t web_asset_lock = PTHREAD_MUTEX_INITIALIZER;
+#endif
+
+static void web_assets_lock() {
+#ifdef MX_WEB_THREADS
+  pthread_mutex_lock(&web_asset_lock);
+#endif
+}
+
+static void web_assets_unlock() {
+#ifdef MX_WEB_THREADS
+  pthread_mutex_unlock(&web_asset_lock);
+#endif
+}
+
+static bool web_valid_asset_name(const char *name, size_t length) {
+  const unsigned char *bytes = (const unsigned char *)name;
+  for (size_t at = 0; at < length;) {
+    int width = ui::utf8_scalar_width(bytes + at, length - at);
+    if (width == 0) return false;
+    at += (size_t)width;
+  }
+  return true;
+}
+
+static bool web_vector_path(const char *name) {
+  size_t extension = strcspn(name, "?#");
+  if (extension < 4 || name[extension - 4] != '.') return false;
+  const char *suffix = name + extension - 3;
+  return (suffix[0] | 0x20) == 's' && (suffix[1] | 0x20) == 'v' && (suffix[2] | 0x20) == 'g';
+}
+
+static long web_asset_index(WebAssetEntry[] assets, const char *name) {
+  for (long i = assets.len - 1; i >= 0; i--) {
+    if (strcmp(assets[i].name, name) == 0) return i;
+  }
+  return -1;
+}
+
+static WebAssetEntry web_asset_touch(WebAssetEntry[] *assets, long index) {
+  if (index == (*assets).len - 1) return (*assets)[index];
+  WebAssetEntry entry = (*assets).remove(index);
+  (*assets).push(entry);
+  return entry;
+}
+
+static WebAssetResult web_asset_result(WebAssetEntry entry) {
+  if (entry.asset != null) mxw_asset_retain(entry.asset);
+  return WebAssetResult{entry.status, entry.id, entry.asset};
+}
+
+static void web_asset_remove(WebAssetEntry[] *assets, long index) {
+  WebAssetEntry entry = (*assets).remove(index);
+  if (entry.asset != null) mxw_asset_release(entry.asset);
+}
+
+static uint32_t web_asset_next_id() {
+  if (++web_asset_sequence == 0) ++web_asset_sequence;
+  return web_asset_sequence;
+}
+
+static bool web_file_make_room() {
+  if (web_file_assets.len < web_file_limit) return true;
+  for i in 0..web_file_assets.len {
+    if (web_file_assets[i].status == WebAssetStatus::Loading) continue;
+    web_asset_remove(&web_file_assets, i);
+    return true;
+  }
+  return false;
+}
+
+static WebAssetResult web_file_request(const char *name, size_t length, bool *fetch) {
+  long index = web_asset_index(web_file_assets, name);
+  if (index >= 0) return web_asset_result(web_asset_touch(&web_file_assets, index));
+  if (!web_valid_asset_name(name, length) || !web_file_make_room())
+    return WebAssetResult{ .status = WebAssetStatus::Failed };
+  WebAssetEntry entry = WebAssetEntry{ .name = string(name), .id = web_asset_next_id(),
+    .status = WebAssetStatus::Loading };
+  web_file_assets.push(entry);
+  *fetch = true;
+  return web_asset_result(entry);
+}
+
+static WebAssetResult web_inline_request(const char *name, size_t length) {
+  long index = web_asset_index(web_inline_assets, name);
+  if (index >= 0) return web_asset_result(web_asset_touch(&web_inline_assets, index));
+  if (!web_valid_asset_name(name, length)) return WebAssetResult{ .status = WebAssetStatus::Failed };
+  size_t ignored = 0;
+  const void *asset = mxw_decode_asset(1, (const uint8_t *)name, length, &ignored);
+  WebAssetEntry entry = WebAssetEntry{ .name = string(name), .id = web_asset_next_id(),
+    .status = asset != null ? WebAssetStatus::Ready : WebAssetStatus::Failed, .cost = length, .asset = asset };
+  web_inline_assets.push(entry);
+  size_t room = web_inline_bytes;
+  int count = 0;
+  for (long i = web_inline_assets.len - 1; i >= 0; i--) {
+    WebAssetEntry cached = web_inline_assets[i];
+    if (++count > web_inline_limit || cached.cost > room) {
+      room = 0;
+      web_asset_remove(&web_inline_assets, i);
+    } else room -= cached.cost;
+  }
+  return web_asset_result(entry);
+}
+
+void mxw_lookup_asset(const char *name, int inline_data, WebAssetResult *result) {
+  *result = WebAssetResult{ .status = WebAssetStatus::Failed };
+  if (name == null) return;
+  size_t length = strlen(name);
+  if (length == 0 || length > (inline_data ? web_inline_bytes : web_path_limit)) return;
+  bool fetch = false;
+  web_assets_lock();
+  *result = inline_data ? web_inline_request(name, length) : web_file_request(name, length, &fetch);
+  web_assets_unlock();
+  if (fetch) mxw_request_asset(result->id, name);
+}
+
+static WebAssetEntry? web_begin_decode(uint32_t id) {
+  web_assets_lock();
+  defer web_assets_unlock();
+  for entry in web_file_assets {
+    if (entry.id != id || entry.status != WebAssetStatus::Loading || entry.decoding) continue;
+    entry.decoding = true;
+    return entry;
+  }
+  return null;
+}
+
+int mxw_asset_arrived(uint32_t id, const uint8_t *bytes, size_t length) {
+  WebAssetEntry? entry = web_begin_decode(id);
+  if (entry == null) return 0;
+  size_t cost = 0;
+  const void *asset = null;
+  if (bytes != null && length > 0 && length <= web_file_bytes)
+    asset = mxw_decode_asset(web_vector_path(entry.name), bytes, length, &cost);
+  web_assets_lock();
+  defer web_assets_unlock();
+  long index = web_file_assets.index_of(entry);
+  if (index < 0) {
+    // a reload or shutdown can remove the request while it is decoding
+    if (asset != null) mxw_asset_release(asset);
+    return 0;
+  }
+  entry.asset = asset;
+  entry.status = asset != null ? WebAssetStatus::Ready : WebAssetStatus::Failed;
+  entry.cost = cost;
+  web_asset_touch(&web_file_assets, index);
+  size_t room = web_cache_bytes;
+  for (long i = web_file_assets.len - 1; i >= 0; i--) {
+    size_t used = web_file_assets[i].cost;
+    if (used <= room) room -= used;
+    else web_asset_remove(&web_file_assets, i);
+  }
+  return 1;
+}
+
+int mx_asset_load(const char *name) {
+  WebAssetResult result;
+  mxw_lookup_asset(name, 0, &result);
+  if (result.asset != null) mxw_asset_release(result.asset);
+  return (int)result.status;
+}
+
+int mx_asset_info(const char *name, int vector, int synchronous, float *size) {
+  (void)vector;
+  (void)synchronous;
+  WebAssetResult result;
+  mxw_lookup_asset(name, 0, &result);
+  if (size != null) {
+    size[0] = 0;
+    size[1] = 0;
+    if (result.asset != null) mxw_asset_dimensions(result.asset, size);
+  }
+  if (result.asset != null) mxw_asset_release(result.asset);
+  return (int)result.status;
+}
+
+int mx_asset_status(const char *name) {
+  if (name == null || name[0] == 0) return (int)WebAssetStatus::Failed;
+  web_assets_lock();
+  long index = web_asset_index(web_file_assets, name);
+  WebAssetStatus status = index >= 0 ? web_file_assets[index].status : WebAssetStatus::Missing;
+  web_assets_unlock();
+  if (index < 0 && !web_valid_asset_name(name, strlen(name))) return (int)WebAssetStatus::Failed;
+  return (int)status;
+}
+
+int mx_asset_ticket_status(uint64_t id) {
+  web_assets_lock();
+  defer web_assets_unlock();
+  for entry in web_file_assets {
+    if (entry.id == id) return (int)entry.status;
+  }
+  return (int)WebAssetStatus::Missing;
+}
+
+void mx_asset_forget(const char *name) {
+  if (name == null || name[0] == 0) return;
+  web_assets_lock();
+  defer web_assets_unlock();
+  long index = web_asset_index(web_file_assets, name);
+  if (index >= 0) web_asset_remove(&web_file_assets, index);
+}
+
+void mxw_clear_assets() {
+  web_assets_lock();
+  defer web_assets_unlock();
+  while (web_file_assets.len > 0) web_asset_remove(&web_file_assets, web_file_assets.len - 1);
+  while (web_inline_assets.len > 0) web_asset_remove(&web_inline_assets, web_inline_assets.len - 1);
+  web_file_assets = null;
+  web_inline_assets = null;
+}

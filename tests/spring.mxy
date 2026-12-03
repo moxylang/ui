@@ -1,0 +1,243 @@
+#include "ui.mxy"
+using ui;
+
+ref struct Target {
+  float position;
+  SpringPlayback playback;
+  bool visible;
+  int views;
+  float painted;
+}
+
+static void physics() {
+  for damping in [0.0f, 8.0f, 20.0f, 32.0f] {
+    SpringConfig config = SpringConfig{ .stiffness = 100, .damping = damping, .mass = 1 };
+    SpringState start = SpringState{ .position = -2, .velocity = 0.5 };
+    SpringState whole = spring_step(config, start, 3, 0.6);
+    SpringState part = spring_step(config, start, 3, 0.2);
+    part = spring_step(config, part, 3, 0.4);
+    assert(fabs(whole.position - part.position) < 0.000001);
+    assert(fabs(whole.velocity - part.velocity) < 0.000001);
+    assert(!spring_settled(config, SpringState{ .position = 3, .velocity = 1 }, 3, 0.001f));
+    assert(spring_settled(config, SpringState{ .position = 3 }, 3, 0.001f));
+  }
+  SpringConfig critical = SpringConfig{ .stiffness = 100, .damping = 20, .mass = 1 };
+  SpringState sample = spring_step(critical, SpringState{}, 1, 0.1);
+  assert(fabs(sample.position - (1 - 2 / exp(1))) < 0.000001);
+  assert(fabs(sample.velocity - 10 / exp(1)) < 0.000001);
+  sample = spring_step(SpringConfig{ .mass = -1 }, SpringState{}, 1, 60);
+  assert(isfinite(sample.position) && fabs(sample.position - 1) < 0.000001);
+}
+
+static void trajectories() {
+  SpringState start = SpringState{ .position = -2, .velocity = 4 };
+  for damping in [0.0f, 4.0f, 19.99f, 20.0f, 20.01f, 40.0f] {
+    SpringConfig config = SpringConfig{ .stiffness = 100, .damping = damping, .mass = 1 };
+    SpringState whole = spring_step_ramp(config, start, 1, 2, 0.75);
+    SpringState split = spring_step_ramp(config, start, 1, 2, 0.25);
+    split = spring_step_ramp(config, split, 1.5, 2, 0.5);
+    assert(fabs(whole.position - split.position) < 0.000001);
+    assert(fabs(whole.velocity - split.velocity) < 0.000001);
+
+    SpringPropagator matrix = spring_propagator(config, 0.75);
+    SpringState fixed = spring_step_ramp(config, start, 3, 0, 0.75);
+    SpringState applied = spring_apply(matrix, start, 3);
+    assert(fixed.position == applied.position && fixed.velocity == applied.velocity);
+
+    double time = spring_settle_time(config, start, 3, 0.001f);
+    if (damping == 0) {
+      assert(!isfinite(time) && sampled_spring_easing(config, 0.001f).is_err());
+    } else {
+      assert(isfinite(time) && time > 0);
+      for delay in [0.0, 0.125, 1.0] {
+        SpringState settled = spring_step(config, start, 3, time + delay);
+        assert(spring_settled(config, settled, 3, 0.001f));
+      }
+    }
+  }
+  SpringConfig config = SpringConfig{ .stiffness = 100, .damping = 16, .mass = 1 };
+  SpringState lagging = SpringState{ .position = -0.48, .velocity = 3 };
+  SpringState next = spring_step_ramp(config, lagging, 0, 3, 0.25);
+  assert(fabs(next.position - 0.27) < 0.000001 && next.velocity == 3);
+  SpringPropagator identity = spring_propagator(config, 0);
+  assert(spring_apply(identity, start, 1e43).position == start.position);
+
+  Animation animation = sampled_spring_easing(spring_bouncy(), 0.001f).unwrap();
+  assert(animation.duration > 0.15 && animation.easing(0) == 0 && animation.easing(1) == 1);
+  float peak = 0;
+  for i in 1..50 { peak = max(peak, animation.easing(i / 50.0f)); }
+  assert(peak > 1.05f);
+}
+
+static void projection() {
+  AnimationPhase phase = AnimationPhase{ .value = 1.5f };
+  assert(phase_for(true).value == 1 && phase_for(false).value == 0);
+  assert(phase_lerp(phase, 10, 20) == 25);
+  assert(phase_between(phase, 2, 1).value == 0.5f);
+  assert(phase_between(phase, 2, 2).value == 0 && phase_between(phase, 1, 1).value == 1);
+  assert(phase_clamp(phase, 1, 0).value == 1);
+  AnimationPhase middle = phase_between(phase, 1, 2);
+  Point point = phase_point(middle, Point{ .x = 2, .y = 10 }, Point{ .x = 6, .y = 24 });
+  assert(point.x == 4 && point.y == 17);
+  assert(phase_rgba(middle, 0x10203040, 0x30405080) == 0x20304060);
+  assert(phase_rgba(phase, 0xeef00000, 0xffe011ff) == 0xffd81aff);
+}
+
+static void layout_spring() {
+  Target target = Target{ .position = 20, .visible = true };
+  Window window = test_window(180, 80, (Window window) => {
+    (void)window;
+    Element root = row();
+    if (!target.visible) return root;
+    Element bar = div();
+    bar.id = "bar";
+    return child(root, with_spring(bar, "width", SpringAnimation{
+      .target = target.position, .config = spring_bouncy(), .playback = target.playback,
+    }, (Element element, float value) => { element.style.width = px(value); }));
+  })!;
+
+  assert(by_id(window.root, "bar")!.bounds.w == 20 && !window.layout_animation);
+  target.position = 80;
+  invalidate(window);
+  test_refresh(window);
+  assert(window.layout_animation && by_id(window.root, "bar")!.bounds.w == 20);
+  test_advance(window, 0.08);
+  float width = by_id(window.root, "bar")!.bounds.w;
+  assert(width > 35 && width < 80);
+  SpringRun spring = window.animation_clocks.get_or("width", AnimationClock{}).spring!;
+  assert(spring.state.velocity > 0);
+  SpringState before_reverse = spring.state;
+  target.position = 20;
+  invalidate(window);
+  test_refresh(window);
+  assert(by_id(window.root, "bar")!.bounds.w == width);
+  assert(spring.state.velocity == before_reverse.velocity);
+  test_advance(window, 0.002);
+  assert(by_id(window.root, "bar")!.bounds.w > width);
+
+  target.playback = SpringPlayback::Paused;
+  invalidate(window);
+  test_refresh(window);
+  SpringState paused = spring.state;
+  assert(!window.layout_animation && paused.velocity > 0);
+  test_advance(window, 10);
+  assert(spring.state.position == paused.position && spring.state.velocity == paused.velocity);
+  target.playback = SpringPlayback::Running;
+  invalidate(window);
+  test_refresh(window);
+  assert(spring.state.position == paused.position && spring.state.velocity == paused.velocity);
+  test_advance(window, 3);
+  assert(!window.layout_animation && by_id(window.root, "bar")!.bounds.w == 20);
+
+  target.position = 50;
+  target.playback = SpringPlayback::Completed;
+  invalidate(window);
+  test_refresh(window);
+  assert(spring.state.position == 50 && !window.layout_animation);
+  target.playback = SpringPlayback::Cancelled;
+  invalidate(window);
+  test_refresh(window);
+  assert(spring.state.position == 20 && !window.layout_animation);
+
+  target.visible = false;
+  invalidate(window);
+  test_refresh(window);
+  assert(window.animation_clocks.get_or("width", AnimationClock{}).spring == null);
+  target.visible = true;
+  target.playback = SpringPlayback::Running;
+  invalidate(window);
+  test_refresh(window);
+  assert(by_id(window.root, "bar")!.bounds.w == 50 && !window.layout_animation);
+}
+
+static void paint_spring() {
+  Target target = Target{ .position = 1 };
+  Window window = test_window(100, 60, (Window window) => {
+    (void)window;
+    target.views++;
+    return spring_canvas("paint", SpringAnimation{
+      .has_initial = true, .target = target.position, .playback = target.playback,
+    }, (Canvas canvas, float value) => {
+      assert(canvas.bounds.w == 100);
+      target.painted = value;
+    });
+  })!;
+  paint_window(window, null);
+  assert(target.views == 1 && target.painted == 0 && window.frame_animation);
+  test_advance(window, 0.08);
+  paint_window(window, null);
+  assert(target.views == 1 && target.painted > 0 && target.painted < 1);
+  float value = target.painted;
+  target.position = 0.2f;
+  target.playback = SpringPlayback::Stopped;
+  invalidate(window);
+  test_refresh(window);
+  paint_window(window, null);
+  assert(target.views == 2 && target.painted == value && !window.frame_animation);
+  SpringRun spring = window.animation_clocks.get_or("paint", AnimationClock{}).spring!;
+  assert(spring.state.velocity == 0);
+  target.playback = SpringPlayback::Running;
+  invalidate(window);
+  test_refresh(window);
+  test_advance(window, 3);
+  paint_window(window, null);
+  assert(target.views == 3 && target.painted == 0.2f && !window.frame_animation);
+}
+
+static void reduced_springs() {
+  App app = App{};
+  Target target = Target{ .position = 80 };
+  Window window = test_app_window(app, 180, 60, (Window window) => {
+    (void)window;
+    SpringAnimation spec = SpringAnimation{
+      .has_initial = true, .target = target.position, .playback = target.playback,
+    };
+    Element bar = div();
+    bar.id = "bar";
+    with_spring(bar, "width", spec,
+      (Element element, float value) => { element.style.width = px(value); });
+    Element picture = spring_canvas("paint", spec, (Canvas frame, float value) => {
+      assert(frame.bounds.w == 20);
+      target.painted = value;
+    });
+    picture.style.width = px(20);
+    return children(row(), [bar, picture]);
+  })!;
+  app.windows = [window];
+  test_advance(window, 0.08);
+  paint_window(window, null);
+  assert(target.painted > 0 && target.painted < 80 && window.frame_animation);
+  float held = target.painted;
+  target.playback = SpringPlayback::Paused;
+  set_reduce_motion(app, true);
+  test_refresh(window);
+  paint_window(window, null);
+  assert(target.painted == held && !window.frame_animation);
+
+  target.position = 60;
+  target.playback = SpringPlayback::Running;
+  invalidate(window);
+  test_refresh(window);
+  paint_window(window, null);
+  assert(target.painted == 60 && by_id(window.root, "bar")!.bounds.w == 60);
+  assert(!window.layout_animation && !window.frame_animation && window.animation_due == 0);
+  assert(window.animation_clocks.get_or("width", AnimationClock{}).spring!.state.velocity == 0);
+
+  set_reduce_motion(app, false);
+  target.position = 100;
+  test_refresh(window);
+  paint_window(window, null);
+  assert(target.painted == 60 && window.frame_animation);
+  test_advance(window, 0.08);
+  paint_window(window, null);
+  assert(target.painted > 60 && target.painted < 100);
+}
+
+void main() {
+  physics();
+  trajectories();
+  projection();
+  layout_spring();
+  paint_spring();
+  reduced_springs();
+}

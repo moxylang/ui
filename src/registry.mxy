@@ -1,0 +1,71 @@
+namespace ui {
+  struct ActionDefinition {
+    map[string, ActionValue] defaults;
+    fn(Action) -> Result<Action> build;
+  }
+
+  static bool add_action_definition(App? app, string name, ActionDefinition definition) {
+    if (app == null || name == null || name.is_empty() || name != name.trim() ||
+        app.actions.has(name)) return false;
+    app.actions[name] = definition;
+    return true;
+  }
+
+  bool register_action(App app, Action defaults) {
+    ActionDefinition definition = ActionDefinition{ .defaults = defaults.values };
+    return add_action_definition(app, defaults.name, definition);
+  }
+
+  bool register_action_builder(App app, string name, fn(Action) -> Result<Action> build) {
+    ActionDefinition definition = ActionDefinition{ .build = build };
+    return build != null && add_action_definition(app, name, definition);
+  }
+
+  string[] registered_actions(App? app) {
+    return app != null ? app.actions.keys() : [];
+  }
+
+  enum ActionKind { NullKind, TextKind, IntegerKind, NumberKind, FlagKind, ArrayKind, ObjectKind };
+
+  static ActionKind action_kind(ActionValue value) {
+    match value {
+      ActionValue::Empty => return NullKind,
+      ActionValue::Text(_) => return TextKind,
+      ActionValue::Integer(_) => return IntegerKind,
+      ActionValue::Number(_) => return NumberKind,
+      ActionValue::Flag(_) => return FlagKind,
+      ActionValue::Array(_) => return ArrayKind,
+      ActionValue::Object(_) => return ObjectKind,
+    }
+  }
+
+  Result<Action> build_action(App? app, string name, map[string, ActionValue] arguments) {
+    if (app == null || name == null || !app.actions.has(name))
+      return Err("Unknown action '\(name)'");
+    ActionDefinition definition = app.actions[name];
+    if (definition.build != null) {
+      Action input = Action{ .name = name, .values = arguments };
+      Result<Action> built = definition.build(input);
+      if (built.is_ok() && built.unwrap().name != name)
+        return Err("Builder changed action name '\(name)'");
+      return built;
+    }
+    map[string, ActionValue] values = definition.defaults;
+    for key, value in arguments {
+      if (!values.has(key)) return Err("Unknown argument '\(key)' for action '\(name)'");
+      ActionKind expected = action_kind(values[key]);
+      ActionKind actual = action_kind(value);
+      if (expected == NumberKind && actual == IntegerKind) {
+        match value {
+          ActionValue::Integer(number) => values[key] = ActionValue::Number((double)number),
+          _ => {},
+        }
+      } else {
+        if (expected != NullKind && expected != actual)
+          return Err("Wrong type for '\(key)' in action '\(name)'");
+        values[key] = value;
+      }
+    }
+    return Ok(Action{ .name = name, .values = values });
+  }
+}

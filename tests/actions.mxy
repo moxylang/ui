@@ -1,0 +1,376 @@
+#include "ui.mxy"
+using ui;
+
+ref struct Model {
+  string trace;
+  TextInput? input;
+  long delta;
+  double level;
+}
+
+static bool stroke(Window window, int key, int modifiers) {
+  return test_dispatch(window, Event{ .kind = EventKind::Key, .key = key, .modifiers = modifiers });
+}
+
+static void commit(Window window, string value) {
+  test_dispatch(window, Event{ .kind = EventKind::Text, .text = value });
+}
+
+static void propagation() {
+  Model model = Model{ .trace = "" };
+  Window window = test_window(300, 150, (Window window) => {
+    Element root = div();
+    on_action(root, "write", ActionPhase::Capture, (Window current, Action command) => {
+      assert(current != null);
+      model.trace += "root ";
+      match command.values["amount"] {
+        ActionValue::Integer(value) => model.delta = value,
+        _ => assert(false),
+      }
+      return false;
+    });
+    on_action(root, "write", ActionPhase::Bubble, (Window current, Action command) => {
+      (void)current;
+      (void)command.values.len;
+      model.trace += "fallback";
+      return true;
+    });
+    Element pane = div();
+    pane.id = "pane";
+    on_action(pane, "write", ActionPhase::Bubble, (Window current, Action command) => {
+      (void)current;
+      (void)command.values.len;
+      model.trace += "pane";
+      return true;
+    });
+    Element field = button(window, "field", "Field", ControlTheme{}, null);
+    on_action(field, "write", ActionPhase::Bubble, (Window current, Action command) => {
+      (void)current;
+      (void)command.values.len;
+      model.trace += "field ";
+      return false;
+    });
+    on_action(field, "stop", ActionPhase::Capture, (Window current, Action command) => {
+      (void)current;
+      (void)command.values.len;
+      model.trace += "stop";
+      return true;
+    });
+    return children(root, [child(pane, field), button(window, "other", "Other", ControlTheme{}, null)]);
+  })!;
+  Action write = Action{ .name = "write", .values = {"amount": ActionValue::Integer(7)} };
+  focus(window, "field");
+  assert(focus_within(window, "pane"));
+  assert(action_available(window, "stop"));
+  assert(dispatch_action(window, write));
+  assert(model.trace == "root field pane" && model.delta == 7);
+  model.trace = "";
+  assert(dispatch_action(window, action("stop")) && model.trace == "stop");
+  focus(window, "other");
+  model.trace = "";
+  assert(!focus_within(window, "pane") && !action_available(window, "stop"));
+  assert(dispatch_action(window, write) && model.trace == "root fallback");
+  model.trace = "";
+  assert(dispatch_action_to(window, "field", write) && model.trace == "root field pane");
+  assert(focused(window, "other") && !dispatch_action_to(window, "missing", write));
+}
+
+static void shortcuts() {
+  Model model = Model{ .trace = "", .input = text_input("") };
+  App app = App{};
+  Window window = test_window(300, 150, (Window window) => {
+    Element root = key_context(div(), "Workspace");
+    Element pane = key_context(div(), "Editor");
+    key_context_value(pane, "mode", "write");
+    string[] names = ["app", "window", "local", "prefix", "complete", "typed"];
+    for name in names {
+      on_action(root, name, ActionPhase::Bubble, (Window target, Action command) => {
+        (void)target;
+        model.trace += command.name + " ";
+        return true;
+      });
+    }
+    child(pane, text_field(window, "entry", model.input!, "Text", ControlTheme{}));
+    return children(root, [pane, button(window, "other", "Other", ControlTheme{}, null)]);
+  })!;
+  window.app = app;
+  int mod = primary_modifier();
+  assert(bind_app_action(app, [keystroke(KeyL, mod)], null, action("app")));
+  assert(bind_action(window, [keystroke(KeyL, mod)], null, action("window")));
+  assert(bind_action(window, [keystroke(KeyL, mod)],
+    "Workspace > (Editor && mode == write && !Locked)", action("local")));
+  assert(!bind_action(window, [keystroke(KeyL, mod)], "Workspace > (", action("window")));
+  assert(bind_action(window, [keystroke(KeyK, mod)], "Workspace", action("prefix")));
+  assert(bind_action(window, [keystroke(KeyK, mod), keystroke(KeyR, 0)], "Workspace", action("complete")));
+  assert(bind_action(window, [keystroke(KeyJ, 0), keystroke(KeyK, 0)], "Editor", action("typed")));
+  assert(bind_action(window, [logical_keystroke("Z", mod), logical_keystroke("é", 0)],
+    "Editor", action("local")));
+
+  focus(window, "other");
+  assert(stroke(window, KeyL, mod) && model.trace == "window ");
+  focus(window, "entry");
+  assert(stroke(window, KeyL, mod) && model.trace == "window local ");
+  assert(test_dispatch(window, Event{ .kind = EventKind::Key, .key = KeyY, .modifiers = mod, .text = "z" }));
+  assert(pending_keystrokes(window)[0].key == KeyY && pending_keystrokes(window)[0].name == "z");
+  assert(test_dispatch(window, Event{ .kind = EventKind::Key, .key = Key2, .text = "é" }));
+  assert(model.trace == "window local local ");
+  model.trace = "";
+  assert(stroke(window, KeyK, mod) && pending_keystrokes(window).len == 1);
+  test_dispatch(window, Event{ .kind = EventKind::Key, .key = KeyK, .modifiers = mod, .repeat = true });
+  assert(model.trace == "" && pending_keystrokes(window).len == 1);
+  assert(stroke(window, KeyR, 0) && model.trace == "complete " && pending_keystrokes(window).len == 0);
+  assert(stroke(window, KeyK, mod));
+  test_flush_keys(window);
+  assert(model.trace == "complete prefix ");
+  assert(stroke(window, KeyK, mod));
+  assert(!stroke(window, KeyQ, 0) && model.trace == "complete prefix prefix ");
+
+  assert(stroke(window, KeyJ, 0));
+  commit(window, "é");
+  assert(model.input!.value == "");
+  test_flush_keys(window);
+  assert(model.input!.value == "é" && pending_keystrokes(window).len == 0);
+  assert(stroke(window, KeyJ, 0));
+  commit(window, "j");
+  assert(stroke(window, KeyK, 0) && model.trace.ends_with("typed "));
+  assert(model.input!.value == "é");
+  assert(stroke(window, KeyJ, 0));
+  commit(window, "j");
+  assert(!stroke(window, KeyQ, 0));
+  commit(window, "q");
+  assert(model.input!.value == "éjq");
+  assert(stroke(window, KeyJ, 0));
+  commit(window, "j");
+  test_dispatch(window, Event{ .kind = EventKind::Mark, .text = "漢" });
+  assert(pending_keystrokes(window).len == 0 && model.input!.marked == "漢");
+  commit(window, "漢");
+  assert(model.input!.value == "éjqj漢");
+  assert(stroke(window, KeyJ, 0));
+  commit(window, "j");
+  assert(stroke(window, KeyEscape, 0) && model.input!.value == "éjqj漢j");
+  assert(stroke(window, KeyJ, 0));
+  commit(window, "j");
+  focus(window, "other");
+  assert(model.input!.value == "éjqj漢jj" && pending_keystrokes(window).len == 0);
+}
+
+static bool logical_stroke(Window window, int key, int modifiers, string name) {
+  return test_dispatch(window, Event{
+    .kind = EventKind::Key, .key = key, .modifiers = modifiers, .text = name,
+  });
+}
+
+static void configured_shortcuts() {
+  App app = App{};
+  Model model = Model{ .trace = "", .input = text_input("") };
+  assert(register_action(app, Action{ .name = "setup", .values = {
+    "enabled": ActionValue::Flag(true), "level": ActionValue::Number(0.25),
+  }}));
+  assert(register_action(app, action("legacy")));
+  assert(!register_action(app, action("legacy")));
+  assert(register_action_builder(app, "custom", (Action command) => {
+    ActionValue nested = command.values.get_or("track", ActionValue::Empty);
+    match nested {
+      ActionValue::Object(properties) => {
+        match properties.get_or("names", ActionValue::Empty) {
+          ActionValue::Array(names) => {
+            if (names.len == 2) {
+              command.values["label"] = names[1];
+              return Ok(command);
+            }
+          },
+          _ => {},
+        }
+      },
+      _ => {},
+    }
+    return Err("Expected two track names");
+  }));
+  assert(registered_actions(app) == ["setup", "legacy", "custom"]);
+  assert(build_action(app, "absent", null).is_err());
+  assert(build_action(app, "setup", {"level": ActionValue::Flag(false)}).is_err());
+  assert(build_action(app, "setup", {"other": ActionValue::Empty}).is_err());
+
+  Window window = test_app_window(app, 300, 150, (Window current) => {
+    Element root = key_context(div(), "Workspace");
+    on_action(root, "setup", ActionPhase::Bubble, (Window target, Action command) => {
+      (void)target;
+      match command.values["level"] {
+        ActionValue::Number(level) => model.level = level,
+        _ => assert(false),
+      }
+      assert(command.values["enabled"] == ActionValue::Flag(true));
+      model.trace += "setup ";
+      return true;
+    });
+    on_action(root, "custom", ActionPhase::Bubble, (Window target, Action command) => {
+      (void)target;
+      assert(command.values["label"] == ActionValue::Text("東京 🦾"));
+      model.trace += "custom ";
+      return true;
+    });
+    on_action(root, "legacy", ActionPhase::Bubble, (Window target, Action command) => {
+      (void)target;
+      (void)command.name;
+      model.trace += "legacy ";
+      return true;
+    });
+    Element editor = key_context(text_field(current, "entry", model.input!, "Text", ControlTheme{}),
+      "Editor");
+    return children(root, [editor, button(current, "other", "Other", ControlTheme{}, null)]);
+  })!;
+  assert(bind_app_action(app, [logical_keystroke("q", 0)], "Workspace", action("legacy")));
+  assert(bind_app_action(app, [logical_keystroke("j", 0), logical_keystroke("k", 0)],
+    "Workspace", action("legacy")));
+  assert(bind_app_action(app, [logical_keystroke("x", 0)], "Workspace", action("legacy")));
+  string config = "[ // Applies throughout the workspace.\n"
+    " {\"context\": \"Workspace\", \"bindings\": {"
+    "   \"secondary-k r\": [\"setup\", {\"level\": 1}],"
+    "   \"f5\": [\"custom\", {\"track\":{\"names\":[\"main\","
+    "   \"\\u6771\\u4eac \\ud83e\\uddbe\"]}}],"
+    "   \"n m\": \"setup\","
+    " }}, /* overrides for the editor */"
+    " {\"context\": \"Workspace > Editor\", \"unbind\": {\"x\": \"legacy\"},"
+    "  \"bindings\": {\"j k\": null, \"q\": null, \"x\": \"setup\"}},"
+    "]";
+  assert(load_keymap(app, config).unwrap() == 7);
+  focus(window, "entry");
+  assert(logical_stroke(window, KeyK, primary_modifier(), "k"));
+  assert(pending_keystrokes(window).len == 1);
+  assert(logical_stroke(window, KeyR, 0, "r") && model.level == 1 && model.trace == "setup ");
+  assert(stroke(window, KeyF5, 0) && model.trace == "setup custom ");
+  assert(!logical_stroke(window, KeyJ, 0, "j") && pending_keystrokes(window).len == 0);
+  assert(!logical_stroke(window, KeyQ, 0, "q"));
+  assert(logical_stroke(window, KeyX, 0, "x") && model.level == 0.25);
+  focus(window, "other");
+  assert(logical_stroke(window, KeyQ, 0, "q") && model.trace.ends_with("legacy "));
+  focus(window, "entry");
+  assert(logical_stroke(window, KeyN, 0, "n"));
+  commit(window, "n");
+  assert(load_keymap(app, "[\n{\"bindings\":{\"k\":]}}]").error().contains("Line 2"));
+  assert(load_keymap(app, "[{\"bindings\":{\"p\":\"setup\",\"q\":\"missing\"}}]").is_err());
+  assert(load_keymap(app, "[{\"bindings\":{\"p\":[\"custom\",{}]}}]").is_err());
+  assert(pending_keystrokes(window).len == 1 && model.input!.value == "");
+  assert(load_keymap(app, "[]").unwrap() == 0 && pending_keystrokes(window).len == 0);
+  test_flush_keys(window);
+  assert(model.input!.value == "n");
+  assert(logical_stroke(window, KeyQ, 0, "q") && model.trace.ends_with("legacy "));
+
+  assert(parse_keystrokes(" ctrl--\t alt-page-down é ").unwrap().len == 3);
+  assert(parse_keystrokes("ctrl-ctrl-k").is_err() && parse_keystrokes("f+1").is_err());
+  assert(load_keymap(app, "[{\"bindings\":{\"k\":null,\"k\":null}}]").is_err());
+  assert(load_keymap(app, "[{\"bindings\":{\"k\":\"\\ud800\"}}]").is_err());
+  assert(load_keymap(app, "[{\"bindings\":{\"k\":[\"setup\",{\"level\":1e9999}]}}]").is_err());
+  assert(load_keymap(app, "[{\"bindings\":{\"k\":[\"setup\","
+    "{\"level\":123456789012345678901234567890}]}}]").is_err());
+}
+
+static TestKeyEquivalent mapped_key(string source, int modifiers, string output, int actual, string label) {
+  return TestKeyEquivalent{ .authored = logical_keystroke(source, modifiers), .equivalent = KeyEquivalent{
+    .stroke = logical_keystroke(output, actual), .display = logical_keystroke(label, actual),
+  } };
+}
+
+static int localized_shortcuts(App app) {
+  Model model = Model{ .trace = "", .input = text_input("") };
+  for name in ["mapped", "literal", "chord", "programmatic"] { register_action(app, action(name)); }
+  Window window = open_window(app, WindowOptions{ .width = 320, .height = 180 }, (Window target) => {
+    Element field = text_field(target, "entry", model.input!, "Text", ControlTheme{});
+    for name in ["mapped", "literal", "chord", "programmatic"] {
+      on_action(field, name, ActionPhase::Bubble, (Window current, Action command) => {
+        assert(current != null);
+        model.trace += command.name + " ";
+        return true;
+      });
+    }
+    return child(key_context(div(), "Editor"), field);
+  })!;
+  focus(window, "entry");
+  TestKeyEquivalent bracket = mapped_key("[", Control, "ö", Control, "ö");
+  TestKeyEquivalent prefix = mapped_key("j", 0, "j", 0, "j");
+  TestKeyEquivalent symbol = mapped_key(">", Control, ":", Control | Shift, ".");
+  assert(test_set_key_equivalents(app, [bracket, prefix, symbol]));
+  assert(bind_action(window, [equivalent_keystroke(">", Control)], "Editor", action("programmatic")));
+  string bindings =
+    "[{\"context\":\"Editor\",\"use_key_equivalents\":true,"
+    "\"bindings\":{\"ctrl-[\":\"mapped\",\"j ctrl-[\":\"chord\"}},"
+    "{\"context\":\"Editor\",\"bindings\":{\"ctrl-[\":\"literal\"}}]";
+  assert(load_keymap(app, bindings).unwrap() == 3);
+  Event local = Event{ .kind = EventKind::Key, .key = KeySemicolon, .modifiers = Control, .text = "ö" };
+  Event literal = Event{ .kind = EventKind::Key, .key = KeyLeftBracket, .modifiers = Control, .text = "[" };
+  assert(test_dispatch(window, local) && test_dispatch(window, literal));
+  assert(model.trace == "mapped literal ");
+  assert(test_dispatch(window, Event{ .kind = EventKind::Key, .key = KeyPeriod, .text = ":",
+    .modifiers = Control | Shift }));
+  assert(model.trace.ends_with("programmatic "));
+  assert(key_equivalent(app, equivalent_keystroke(">", Control)).display.name == ".");
+  assert(load_keymap(app, "[{\"use_key_equivalents\":\"yes\"}]").is_err());
+  assert(test_dispatch(window, literal) && model.trace.ends_with("programmatic literal "));
+
+  assert(test_dispatch(window, Event{ .kind = EventKind::Key, .key = KeyJ, .text = "j" }));
+  commit(window, "j");
+  assert(pending_keystrokes(window).len == 1 && model.input!.value == "");
+  bracket = mapped_key("[", Control, "ä", Control, "ä");
+  assert(test_set_key_equivalents(app, [bracket, prefix, symbol]));
+  assert(test_run_until_parked(app) && pending_keystrokes(window).len == 0 && model.input!.value == "j");
+  assert(!test_dispatch(window, local));
+  local.text = "ä";
+  assert(test_dispatch(window, local) && model.trace.ends_with("literal mapped "));
+
+  assert(load_keymap(app,
+    "[{\"use_key_equivalents\":true,\"bindings\":{\"ctrl-[\":\"mapped\"}},"
+    "{\"context\":\"Editor\",\"unbind\":{\"ctrl-ä\":\"mapped\"}}]").unwrap() == 2);
+  assert(!test_dispatch(window, local));
+  return 0;
+}
+
+static void menus() {
+  App app = App{};
+  Model model = Model{ .trace = "" };
+  MenuItem reset = menu_action("Reset", Action{ .name = "reset", .values = {
+    "level": ActionValue::Number(0.42),
+  }});
+  MenuItem unavailable = menu_action("Unavailable", action("unavailable"));
+  Menu[] definitions = [Menu{ .title = "Commands", .items = [
+    reset, menu_separator(), submenu("Other", [unavailable]),
+  ] }];
+  assert(set_menus(app, definitions));
+  assert(!set_menus(app, [Menu{ .title = "Invalid", .items = [menu_action("Bad", Action{})] }]));
+  assert(app_menus(app)[0].title == "Commands");
+
+  Window window = test_app_window(app, 320, 150, (Window current) => {
+    Element field = button(current, "scope", "Code", ControlTheme{}, null);
+    on_action(field, "reset", ActionPhase::Bubble, (Window target, Action command) => {
+      assert(target.focused == "scope");
+      match command.values["level"] {
+        ActionValue::Number(level) => model.level = level,
+        _ => assert(false),
+      }
+      return true;
+    });
+    Menu group = app_menus(app)[0];
+    Element menu = menu_panel(current, "menu", group.items, "scope", ControlTheme{}, () => {
+      model.trace += "dismissed";
+    });
+    return children(div(), [field, menu]);
+  })!;
+  focus(window, "scope");
+  test_refresh(window);
+  assert(menu_item_available(window, reset, "scope"));
+  assert(!menu_item_available(window, reset, "other"));
+  assert(!invoke_menu_item(window, unavailable, "scope"));
+  Element row = by_id(window.root, "menu.0")!;
+  assert(row != null && by_id(window.root, "menu.2.0") == null);
+  Point at = { .x = row.bounds.x + 4, .y = row.bounds.y + 4 };
+  test_dispatch(window, Event{ .kind = EventKind::Down, .key = 1, .at = at });
+  test_dispatch(window, Event{ .kind = EventKind::Up, .key = 1, .at = at });
+  assert(model.trace == "dismissed" && model.level == 0.42 && focused(window, "scope"));
+}
+
+void main() {
+  propagation();
+  shortcuts();
+  configured_shortcuts();
+  assert(run_headless(localized_shortcuts) == 0);
+  menus();
+}

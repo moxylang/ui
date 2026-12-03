@@ -1,0 +1,99 @@
+namespace ui {
+  static Size block_transfer(Size size, float ratio) {
+    if (ratio <= 0) return size;
+    if (isnan(size.w)) size.w = size.h * ratio;
+    else if (isnan(size.h)) size.h = size.w / ratio;
+    return size;
+  }
+
+  static float block_dimension(Length value, float reference) {
+    if (value.unit == Unit::Pixels) return flex_nonnegative(value.value);
+    if (value.unit == Unit::Percent) return flex_nonnegative(value.value) * reference;
+    return NAN;
+  }
+
+  static BlockSizing block_sizing(NativeLayoutItem *node, Size basis, bool transfer_max) {
+    float ratio = flex_nonnegative(node->ratio);
+    Size preferred = Size{block_dimension(node->width, basis.w), block_dimension(node->height, basis.h)};
+    Size minimum = Size{node->min.w >= 0 ? flex_nonnegative(node->min.w) : NAN,
+      node->min.h >= 0 ? flex_nonnegative(node->min.h) : NAN};
+    Size maximum = Size{node->max.w > 0 ? flex_nonnegative(node->max.w) : NAN,
+      node->max.h > 0 ? flex_nonnegative(node->max.h) : NAN};
+    return BlockSizing{block_transfer(preferred, ratio), block_transfer(minimum, ratio),
+      transfer_max ? block_transfer(maximum, ratio) : maximum, ratio};
+  }
+
+  static bool block_shared_flow(NativeLayoutItem *node) {
+    return node->block != 0 && !node->absolute && !block_scrolls(node) &&
+      node->block_align_lines == (int)AlignLines::Stretch;
+  }
+
+  static float block_available(float known, float available, float min, float max, float padding, float indefinite) {
+    if (!isnan(known)) available = known;
+    else if (isnan(available)) return indefinite;
+    return fmaxf(0, block_clamp(available, min, max) - padding);
+  }
+
+  static BlockResult block_measure_leaf(BlockLayout *tree, int index, BlockInput input) {
+    NativeLayoutItem *node = tree->nodes[index].style;
+    BlockSizing style = block_sizing(node, input.parent, false);
+    if (input.content_only)
+      style = BlockSizing{ .preferred = Size{NAN, NAN}, .minimum = Size{NAN, NAN}, .maximum = Size{NAN, NAN} };
+    Size size = Size{block_or(input.known.w, style.preferred.w), block_or(input.known.h, style.preferred.h)};
+    Size padding = block_padding(node);
+    bool collapses = node->block != 0 && !block_scrolls(node) && !node->absolute && padding.h <= 0 &&
+      (isnan(size.h) || size.h <= 0) && (isnan(style.minimum.h) || style.minimum.h <= 0);
+    if (input.pass != BlockPass::Layout && !collapses && !isnan(size.w) && !isnan(size.h)) {
+      size = block_clamp_size(size, style);
+      return BlockResult{ .size = Size{fmaxf(padding.w, size.w), fmaxf(padding.h, size.h)} };
+    }
+
+    Size available = Size{block_available(size.w, input.available.w, style.minimum.w, style.maximum.w, padding.w,
+      input.min_content_width ? -2 : -1),
+      block_available(size.h, input.available.h, style.minimum.h, style.maximum.h, padding.h, -1)};
+    Size known = input.pass == BlockPass::Layout ? Size{-1, -1}
+      : Size{block_or(input.known.w, -1), block_or(input.known.h, -1)};
+    Size measured;
+    measure_layout_item(tree->measure, (uint32_t)(index - 1), known.w, known.h, available.w, available.h, &measured);
+    measured = Size{flex_nonnegative(measured.w), flex_nonnegative(measured.h)};
+    size = block_clamp_size(Size{block_or(size.w, measured.w + padding.w),
+      block_or(size.h, measured.h + padding.h)}, style);
+    if (style.ratio > 0) size.h = fmaxf(size.h, size.w / style.ratio);
+    size = Size{fmaxf(padding.w, size.w), fmaxf(padding.h, size.h)};
+
+    float left = node->block ? flex_nonnegative(node->padding.left) : 0;
+    float top = node->block ? flex_nonnegative(node->padding.top) : 0;
+    BlockRegion region = BlockRegion{0, 0, left + measured.w, top + measured.h};
+    if (block_scrolls(node)) {
+      region.right += padding.w - left;
+      region.bottom += padding.h - top;
+    }
+    Baseline baseline = Baseline{};
+    if (tree->baselines && input.pass == BlockPass::Layout) {
+      baseline.present = measure_layout_baseline(tree->measure, (uint32_t)(index - 1),
+        size.w, size.h, &baseline.y) != 0;
+    }
+    return BlockResult{ .size = size, .overflow = region, .baseline = baseline,
+      .collapses = collapses && size.h == 0 && measured.h == 0 };
+  }
+
+  static float block_intrinsic_width(BlockLayout *tree, BlockNode *parent, Size basis, float available, bool min_content) {
+    float widest = 0;
+    for (int i = parent->first; i != 0; i = tree->nodes[i].next) {
+      NativeLayoutItem *child = tree->nodes[i].style;
+      if (child->absolute) continue;
+      BlockSizing style = block_sizing(child, basis, true);
+      Size known = block_clamp_size(style.preferred, style);
+      float margins = block_or(block_margin(child->margin.left, available), 0) +
+        block_or(block_margin(child->margin.right, available), 0);
+      float width = known.w;
+      if (isnan(width)) {
+        BlockInput input = BlockInput{known, Size{NAN, NAN},
+          Size{available - margins, NAN}, BlockPass::Width, block_shared_flow(child), false, min_content};
+        width = block_layout(tree, i, input).size.w;
+      }
+      widest = fmaxf(widest, fmaxf(width, block_padding(child).w) + margins);
+    }
+    return widest;
+  }
+}

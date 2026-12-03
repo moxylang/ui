@@ -1,0 +1,82 @@
+#include "ui.mxy"
+using ui;
+
+ref struct Trial { int requests; }
+
+static void check_frame_callbacks() {
+  Trial trial = Trial{};
+  Window window = test_window(100, 100, (Window target) => {
+    (void)target;
+    return label(string(trial.requests), 13, Font::Regular, rgb(0));
+  })!;
+  Window other = test_window(100, 100, (Window target) => {
+    (void)target;
+    return div();
+  })!;
+  on_next_frame(window, (Window target, double time) => {
+    assert(target == window && time == 0.25 && trial.requests == 0);
+    trial.requests++;
+    on_next_frame(target, (Window next, double time) => {
+      assert(next == window && time == 0.75 && trial.requests == 2);
+      trial.requests++;
+      close_window(next);
+    });
+  });
+  on_next_frame(window, (Window target, double time) => {
+    assert(target == window && time == 0.25 && trial.requests == 1);
+    trial.requests++;
+    invalidate(target);
+    on_next_frame(target, (Window closed, double time) => {
+      (void)closed;
+      (void)time;
+      assert(false);
+    });
+  });
+  test_refresh(window);
+  test_advance(other, 1);
+  assert(trial.requests == 0);
+  test_advance(window, 0.25);
+  assert(trial.requests == 2 && window.root.text == "2");
+  test_refresh(window);
+  assert(trial.requests == 2);
+  test_advance(window, 0.5);
+  assert(trial.requests == 3 && window.closed && !window.frame_callbacks.len);
+  close_window(other);
+}
+
+int main() {
+  check_frame_callbacks();
+  Trial trial = Trial{};
+  Window window = test_window(100, 100, (Window window) => {
+    (void)window;
+    return div();
+  })!;
+  on_window_should_close(window, (Window target) => {
+    trial.requests++;
+    assert(!request_window_close(target));
+    return false;
+  });
+  assert(!request_window_close(window));
+  assert(trial.requests == 1 && !window.closed);
+  on_window_should_close(window, (Window target) => {
+    (void)target;
+    trial.requests++;
+    return true;
+  });
+  assert(request_window_close(window));
+  assert(window.closed && trial.requests == 2);
+  assert(!request_window_close(window));
+
+  Window forced = test_window(100, 100, (Window target) => {
+    (void)target;
+    return div();
+  })!;
+  on_window_should_close(forced, (Window target) => {
+    (void)target;
+    trial.requests++;
+    return false;
+  });
+  close_window(forced);
+  assert(forced.closed && trial.requests == 2);
+  return 0;
+}

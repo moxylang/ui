@@ -1,0 +1,173 @@
+namespace ui {
+  enum BlockPass { Width, Measure, Layout }
+
+  // An indefinite dimension is NaN. Insets and available space can be negative.
+  struct BlockInput {
+    Size known;
+    Size parent;
+    Size available;
+    BlockPass pass;
+    bool collapse;
+    bool content_only;
+    bool min_content_width;
+  }
+
+  struct BlockMargins { float positive; float negative; }
+  struct BlockRegion { float left; float top; float right; float bottom; }
+
+  struct BlockResult {
+    Size size;
+    BlockRegion overflow;
+    BlockMargins top;
+    BlockMargins bottom;
+    Baseline baseline;
+    bool collapses;
+  }
+
+  struct BlockNode {
+    NativeLayoutItem *style;
+    int first;
+    int next;
+    float static_y;
+    BlockRegion overflow;
+  }
+
+  struct BlockLayout {
+    BlockNode *nodes;
+    LayoutMeasure *measure;
+    bool baselines;
+  }
+
+  struct BlockSizing {
+    Size preferred;
+    Size minimum;
+    Size maximum;
+    float ratio;
+  }
+
+  static BlockResult block_layout(BlockLayout *tree, int index, BlockInput input);
+
+  static float block_or(float value, float fallback) { return isnan(value) ? fallback : value; }
+
+  static float block_clamp(float value, float min, float max) {
+    if (isnan(value)) return value;
+    if (!isnan(max)) value = fminf(value, max);
+    if (!isnan(min)) value = fmaxf(value, min);
+    return value;
+  }
+
+  static Size block_clamp_size(Size size, BlockSizing styles) {
+    return Size{block_clamp(size.w, styles.minimum.w, styles.maximum.w),
+      block_clamp(size.h, styles.minimum.h, styles.maximum.h)};
+  }
+
+  static float block_edge(Length value, float reference) {
+    if (!isfinite(value.value)) return NAN;
+    if (value.unit == Unit::Pixels) return value.value;
+    if (value.unit == Unit::Percent) return value.value * reference;
+    return NAN;
+  }
+
+  static float block_margin(Length value, float reference) {
+    return value.unit == Unit::Auto ? 0 : block_edge(value, reference);
+  }
+
+  static Size block_padding(NativeLayoutItem *node) {
+    if (node->block == 0) return Size{};
+    return Size{flex_nonnegative(node->padding.left) + flex_nonnegative(node->padding.right),
+      flex_nonnegative(node->padding.top) + flex_nonnegative(node->padding.bottom)};
+  }
+
+  static BlockMargins block_merge_margin(BlockMargins set, float margin) {
+    return BlockMargins{fmaxf(set.positive, margin), fminf(set.negative, margin)};
+  }
+
+  static BlockMargins block_merge_margins(BlockMargins a, BlockMargins b) {
+    return BlockMargins{fmaxf(a.positive, b.positive), fminf(a.negative, b.negative)};
+  }
+
+  static float block_collapsed_margin(BlockMargins set) { return set.positive + set.negative; }
+
+  static bool block_scrolls(NativeLayoutItem *node) { return node->overflow == (int)Overflow::Scroll; }
+
+  static void block_extend(BlockRegion *into, Bounds box, BlockRegion child, int overflow, bool scrolls) {
+    if (overflow == (int)Overflow::Visible) {
+      box.w = fmaxf(box.w, child.right);
+      box.h = fmaxf(box.h, child.bottom);
+    }
+    if (box.w <= 0 || box.h <= 0) return;
+    float right = box.x + box.w, bottom = box.y + box.h;
+    if (scrolls && (right <= 0 || bottom <= 0)) return;
+    if (overflow == (int)Overflow::Visible) {
+      box.x += fminf(0, child.left);
+      box.y += fminf(0, child.top);
+    }
+    into->left = fminf(into->left, box.x);
+    into->top = fminf(into->top, box.y);
+    into->right = fmaxf(into->right, right);
+    into->bottom = fmaxf(into->bottom, bottom);
+  }
+
+  static Point block_overflow(BlockRegion region, Size size) {
+    return Point{fmaxf(0, region.right - size.w), fmaxf(0, region.bottom - size.h)};
+  }
+
+  static void block_write(BlockNode *child, Bounds box, BlockRegion region) {
+    child->style->rect = box;
+    child->style->scroll = block_overflow(region, Size{box.w, box.h});
+    child->overflow = region;
+  }
+}
+
+#include "blocksize.mxy"
+#include "blockposition.mxy"
+#include "blockflow.mxy"
+
+namespace ui {
+  static bool compute_block(NativeLayoutConfig *config, NativeLayoutItem *items, size_t count,
+    LayoutMeasure *context, NativeLayoutResult *out) {
+    BlockNode *nodes = (BlockNode *)calloc(count + 1, sizeof(BlockNode));
+    if (!nodes) return false;
+    defer free(nodes);
+
+    Size known = Size{flex_constraint(config->width) >= 0 ? config->width : NAN,
+      flex_constraint(config->height) >= 0 ? config->height : NAN};
+    NativeLayoutItem root = NativeLayoutItem{ .block = 1, .width = px(known.w), .height = px(known.h),
+      .min = Size{-1, -1}, .padding = config->padding, .overflow = config->overflow,
+      .block_align = config->align, .block_align_lines = config->align_lines };
+    if (isnan(known.w)) root.width = Length{};
+    if (isnan(known.h)) root.height = Length{};
+    nodes[0].style = &root;
+    // The flattened entries are in preorder. Reverse traversal keeps siblings in source order.
+    for i in 0..count {
+      size_t index = count - (size_t)i;
+      NativeLayoutItem *item = &items[index - 1];
+      BlockNode *parent = &nodes[item->parent + 1];
+      nodes[index].style = item;
+      nodes[index].next = parent->first;
+      parent->first = (int)index;
+    }
+
+    BlockLayout tree = BlockLayout{nodes, context, config->want_baseline != 0};
+    BlockInput input = BlockInput{ .known = known, .parent = known, .available = known,
+      .pass = BlockPass::Layout, .min_content_width = config->width == -2 };
+    BlockResult result = block_layout(&tree, 0, input);
+    out->size = result.size;
+    if (config->want_baseline && result.baseline.present) {
+      out->baseline = result.baseline.y;
+      out->has_baseline = 1;
+    }
+    Point forward = block_overflow(result.overflow, result.size);
+    bool reverse_x = config->scroll_x && config->reverse_x;
+    bool reverse_y = config->scroll_y && config->reverse_y;
+    out->scroll = Point{reverse_x ? forward.x - result.overflow.left : forward.x,
+      reverse_y ? forward.y - result.overflow.top : forward.y};
+    if (reverse_x || reverse_y) {
+      for i in 0..count {
+        items[i].rect.x -= reverse_x ? forward.x : 0;
+        items[i].rect.y -= reverse_y ? forward.y : 0;
+      }
+    }
+    return true;
+  }
+}

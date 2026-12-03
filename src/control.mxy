@@ -1,0 +1,101 @@
+namespace ui {
+  struct ControlTheme {
+    uint32_t text;
+    uint32_t quiet;
+    uint32_t fill;
+    uint32_t hover;
+    uint32_t pressed;
+    uint32_t stroke;
+    uint32_t accent;
+    uint32_t on_accent;
+  }
+
+  Element button(Window window, string id, string title, ControlTheme theme, fn() action) {
+    Element e = label(title, 14, Font::Semibold, theme.text);
+    e.id = id;
+    e.cursor = Cursor::Pointer;
+    e.focusable = true;
+    e.on_click = action;
+    e.access.role = Role::Button;
+    e.style.padding = inset(13, 8);
+    uint32_t fill = theme.fill;
+    if (pressed(window, id)) fill = theme.pressed;
+    else if (hovered(window, id)) fill = theme.hover;
+    e.style.paint = Paint{
+      .fill = fill, .radius = 7, .border = 1,
+      .stroke = focused(window, id) ? theme.accent : theme.stroke
+    };
+    return e;
+  }
+
+  Element toggle(Window window, string id, string title, bool checked,
+    ControlTheme theme, fn() action) {
+    Element e = row();
+    e.style.align = Align::Center;
+    e.style.gap = 10;
+    e.id = id;
+    e.focusable = true;
+    e.cursor = Cursor::Pointer;
+    e.on_click = action;
+    e.access = Accessibility{ .role = Role::Checkbox, .label = title, .value = checked ? "1" : "0" };
+    bool has_focus = focused(window, id);
+    Element track = canvas((Canvas frame) => {
+      Bounds r = frame.bounds;
+      paint_quad(frame, r, Paint{
+        .fill = checked ? theme.accent : theme.fill, .radius = 11,
+        .border = 1, .stroke = has_focus ? theme.accent : theme.stroke
+      });
+      paint_quad(frame, bounds(r.x + (checked ? 19 : 3), r.y + 3, 16, 16),
+        Paint{ .fill = checked ? theme.on_accent : theme.quiet, .radius = 8 });
+    });
+    track.style.width = px(38);
+    track.style.height = px(22);
+    return children(e, [track, label(title, 14, Font::Regular, theme.text)]);
+  }
+
+  Element slider(Window window, string id, string title, float value, ControlTheme theme,
+    fn(float) change) {
+    float amount = clamp(value, 0, 1);
+    bool has_focus = focused(window, id);
+    Element e = canvas((Canvas frame) => {
+      Bounds r = frame.bounds;
+      float center = r.y + r.h / 2;
+      float travel = max(0, r.w - 16);
+      paint_quad(frame, bounds(r.x + 8, center - 2, travel, 4),
+        Paint{ .fill = theme.stroke, .radius = 2 });
+      paint_quad(frame, bounds(r.x + 8, center - 2, travel * amount, 4),
+        Paint{ .fill = theme.accent, .radius = 2 });
+      paint_quad(frame, bounds(r.x + travel * amount, center - 8, 16, 16),
+        Paint{ .fill = theme.on_accent, .radius = 8,
+          .border = has_focus ? 3 : 2, .stroke = theme.accent });
+    });
+    e.id = id;
+    e.focusable = true;
+    e.cursor = Cursor::Pointer;
+    e.style.height = px(24);
+    e.access = Accessibility{ .role = Role::Slider, .label = title, .value = "\(amount)" };
+    e.on_event = (Event event) => {
+      if (event.kind == EventKind::SetValue && event.text != null) {
+        Result<double> result = event.text.to_float();
+        if (result.is_err()) return false;
+        double value = result.unwrap();
+        if (!(value >= 0 && value <= 1)) return false;
+        change((float)value);
+        return true;
+      }
+      if (!event.default_prevented && event.key == 1 &&
+          (event.kind == EventKind::Down || (event.kind == EventKind::Move && event.pointer_captured))) {
+        change(clamp((event.at.x - event.bounds.x - 8) / max(1, event.bounds.w - 16), 0, 1));
+        return true;
+      }
+      if (event.kind != EventKind::Key) return false;
+      if (event.key == KeyLeft || event.key == KeyDown) change(clamp(amount - 0.05f, 0, 1));
+      else if (event.key == KeyRight || event.key == KeyUp) change(clamp(amount + 0.05f, 0, 1));
+      else if (event.key == KeyHome) change(0);
+      else if (event.key == KeyEnd) change(1);
+      else return false;
+      return true;
+    };
+    return e;
+  }
+}

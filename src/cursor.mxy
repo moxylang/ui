@@ -1,0 +1,77 @@
+namespace ui {
+  enum CursorHideMode { OnTypingAndAction, OnTyping, Never }
+
+  static const int hidden_cursor = (int)Cursor::ContextualMenu + 1;
+
+  Cursor window_cursor(Window? window) {
+    return window != null && !window.closed ? window.cursor : Cursor::Arrow;
+  }
+
+  bool is_cursor_visible(Window? window) {
+    return window != null && !window.closed && !window.cursor_hidden;
+  }
+
+  static void set_cursor(Window window, Cursor cursor, bool hidden) {
+    int previous = window.cursor_hidden ? hidden_cursor : (int)window.cursor;
+    window.cursor = cursor;
+    window.cursor_hidden = hidden;
+    int current = hidden ? hidden_cursor : (int)cursor;
+    if (window.token != 0 && current != previous) mxp_cursor(window.token, current);
+  }
+
+  static void update_cursor(Window window, Element[] path) {
+    Cursor cursor = Cursor::Arrow;
+    for element in path {
+      if (element.cursor == Cursor::Inherit ||
+          (element.disabled && element.cursor != Cursor::OperationNotAllowed)) continue;
+      cursor = element.cursor;
+      break;
+    }
+    set_cursor(window, cursor, window.cursor_hidden);
+  }
+
+  static void leave_cursor(Window window) {
+    window.pointer_inside = false;
+    window.cursor_keyboard_input = false;
+    set_cursor(window, Cursor::Arrow, false);
+  }
+
+  bool hide_cursor_until_mouse_moves(Window? window) {
+    if (window == null || window.closed || !window.visible || !window.active || !window.pointer_inside)
+      return false;
+    set_cursor(window, window.cursor, true);
+    return true;
+  }
+
+  CursorHideMode cursor_hide_mode(App? app) {
+    return app != null ? app.cursor_hide_mode : CursorHideMode::OnTypingAndAction;
+  }
+
+  void set_cursor_hide_mode(App? app, CursorHideMode mode) {
+    if (app == null || app.stopping) return;
+    app.cursor_hide_mode = mode;
+    if (mode == CursorHideMode::Never) {
+      for window in app.windows { set_cursor(window, window.cursor, false); }
+    }
+  }
+
+  static void track_cursor(Window window, Event event, bool motion) {
+    bool moved = !window.pointer_inside || window.pointer_at.x != event.at.x ||
+      window.pointer_at.y != event.at.y || event.delta.x != 0 || event.delta.y != 0;
+    if (motion && moved && window.cursor_hidden) set_cursor(window, window.cursor, false);
+    if (!motion || moved) window.cursor_keyboard_input = false;
+    window.pointer_at = event.at;
+    window.pointer_inside = contains(window.surface, event.at);
+    if (!window.pointer_inside) leave_cursor(window);
+  }
+
+  static void hide_cursor_for_action(Window window) {
+    if (window.cursor_keyboard_input && cursor_hide_mode(window.app) == CursorHideMode::OnTypingAndAction)
+      hide_cursor_until_mouse_moves(window);
+  }
+
+  static void hide_cursor_for_text(Window window, string text) {
+    if (text.len > 0 && cursor_hide_mode(window.app) != CursorHideMode::Never)
+      hide_cursor_until_mouse_moves(window);
+  }
+}

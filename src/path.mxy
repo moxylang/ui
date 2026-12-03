@@ -1,0 +1,187 @@
+namespace ui {
+  enum FillRule { NonZero, EvenOdd }
+
+  struct Segment {
+    Point from;
+    Point to;
+  }
+
+  enum PathCurveKind { Quadratic, Cubic, Elliptical }
+
+  struct PathArc {
+    double cosine_x;
+    double cosine_y;
+    double sine_x;
+    double sine_y;
+    double angle;
+  }
+
+  struct PathCurve {
+    PathCurveKind kind;
+    size_t edge_start;
+    size_t edge_end;
+    Point from;
+    Point to;
+    Point control;
+    Point second;
+    PathArc arc;
+  }
+
+  struct PathContour {
+    Point first;
+    size_t edge_start;
+    size_t curve_start;
+    bool closed;
+  }
+
+  ref struct Path {
+    Segment[] edges;
+    PathCurve[] curves;
+    PathContour[] contours;
+    Point first;
+    Point last;
+    Point low;
+    Point high;
+    bool moved;
+    bool winding_antialias;
+  }
+
+  Path path() { return Path{ .edges = [] }; }
+
+  void move_to(Path p, Point at) {
+    p.contours.push(PathContour{ .first = at, .edge_start = p.edges.len,
+      .curve_start = p.curves.len });
+    p.first = at;
+    p.last = at;
+    p.moved = true;
+  }
+
+  static void continue_path(Path p) {
+    if (!p.contours.len || p.contours[p.contours.len - 1].closed) move_to(p, p.last);
+  }
+
+  static PathContour next_path_contour(Path p, size_t index) {
+    if (index + 1 < (size_t)p.contours.len) return p.contours[index + 1];
+    return PathContour{ .edge_start = p.edges.len, .curve_start = p.curves.len };
+  }
+
+  static void append_path_edge(Path p, Point from, Point to) {
+    if (from.x == to.x && from.y == to.y) return;
+    Point low = Point{ .x = min(from.x, to.x), .y = min(from.y, to.y) };
+    Point high = Point{ .x = max(from.x, to.x), .y = max(from.y, to.y) };
+    if (p.edges.len == 0) {
+      p.low = low;
+      p.high = high;
+    } else {
+      p.low = Point{ .x = min(p.low.x, low.x), .y = min(p.low.y, low.y) };
+      p.high = Point{ .x = max(p.high.x, high.x), .y = max(p.high.y, high.y) };
+    }
+    p.edges.push(Segment{ .from = from, .to = to });
+  }
+
+  void line_to(Path p, Point at) {
+    if (!p.moved) { move_to(p, at); return; }
+    if (p.last.x == at.x && p.last.y == at.y) return;
+    continue_path(p);
+    append_path_edge(p, p.last, at);
+    p.last = at;
+  }
+
+  static Point between(Point a, Point b, float t) {
+    return Point{ .x = a.x + (b.x - a.x) * t, .y = a.y + (b.y - a.y) * t };
+  }
+
+  static bool close_enough(Point a, Point b) {
+    float x = a.x - b.x;
+    float y = a.y - b.y;
+    return x * x + y * y <= 0.0625f;
+  }
+
+  static void quad_split(Path p, Point a, Point control, Point b, int depth) {
+    if (depth >= 10 || close_enough(between(a, b, 0.5f), control)) {
+      line_to(p, b);
+      return;
+    }
+    Point left = between(a, control, 0.5f);
+    Point right = between(control, b, 0.5f);
+    Point mid = between(left, right, 0.5f);
+    quad_split(p, a, left, mid, depth + 1);
+    quad_split(p, mid, right, b, depth + 1);
+  }
+
+  void quad_to(Path p, Point control, Point at) {
+    if (!p.moved) { move_to(p, at); return; }
+    continue_path(p);
+    PathCurve curve = { .kind = PathCurveKind::Quadratic, .edge_start = p.edges.len,
+      .from = p.last, .to = at, .control = control };
+    quad_split(p, p.last, control, at, 0);
+    curve.edge_end = p.edges.len;
+    p.curves.push(curve);
+  }
+
+  static void cubic_split(Path p, Point a, Point c1, Point c2, Point b, int depth) {
+    if (depth >= 10 || (close_enough(between(a, b, 1.0f / 3), c1) &&
+                        close_enough(between(a, b, 2.0f / 3), c2))) {
+      line_to(p, b);
+      return;
+    }
+    Point left = between(a, c1, 0.5f);
+    Point center = between(c1, c2, 0.5f);
+    Point right = between(c2, b, 0.5f);
+    Point first = between(left, center, 0.5f);
+    Point second = between(center, right, 0.5f);
+    Point mid = between(first, second, 0.5f);
+    cubic_split(p, a, left, first, mid, depth + 1);
+    cubic_split(p, mid, second, right, b, depth + 1);
+  }
+
+  void cubic_to(Path p, Point first, Point second, Point at) {
+    if (!p.moved) { move_to(p, at); return; }
+    continue_path(p);
+    PathCurve curve = { .kind = PathCurveKind::Cubic, .edge_start = p.edges.len,
+      .from = p.last, .to = at, .control = first, .second = second };
+    cubic_split(p, p.last, first, second, at, 0);
+    curve.edge_end = p.edges.len;
+    p.curves.push(curve);
+  }
+
+  void close_path(Path p) {
+    if (!p.moved || !p.contours.len) return;
+    append_path_edge(p, p.last, p.first);
+    p.last = p.first;
+    p.contours[p.contours.len - 1].closed = true;
+  }
+
+  void add_polygon(Path p, Point[] points, bool closed) {
+    if (!points.len) return;
+    move_to(p, points[0]);
+    for i in 1..points.len { line_to(p, points[i]); }
+    if (closed) close_path(p);
+  }
+
+  void paint_path(Canvas frame, Path p, Point origin, Paint paint, FillRule rule) {
+    if (!p || p.edges.len == 0 || !frame.native || frame.opacity <= 0) return;
+    Bounds clip = frame.clip;
+    if (p.low.x + origin.x > clip.x + clip.w + paint.border ||
+        p.high.x + origin.x < clip.x - paint.border ||
+        p.low.y + origin.y > clip.y + clip.h + paint.border ||
+        p.high.y + origin.y < clip.y - paint.border) return;
+    unsigned int start = mxp_path_begin(frame.native);
+    int flags = (int)rule | (p.winding_antialias ? 2 : 0);
+    for edge in p.edges {
+      mxp_path_edge(frame.native, origin.x + edge.from.x, origin.y + edge.from.y,
+        origin.x + edge.to.x, origin.y + edge.to.y);
+    }
+    if (paint.background.kind != BackgroundKind::BackgroundUnset) {
+      Bounds rect = bounds(origin.x + p.low.x, origin.y + p.low.y,
+        p.high.x - p.low.x, p.high.y - p.low.y);
+      NativeShapePaint shape = shape_paint(frame, rect, paint);
+      mxp_fill_path(frame.native, start, &shape, flags);
+      return;
+    }
+    mxp_path_end(frame.native, start, origin.x + p.low.x, origin.y + p.low.y,
+      p.high.x - p.low.x, p.high.y - p.low.y, clip.x, clip.y, clip.w, clip.h, paint.fill,
+      paint.gradient ? paint.end : paint.fill, paint.stroke, max(0, paint.border), frame.opacity,
+      paint.axis == Gradient::Horizontal, flags);
+  }
+}

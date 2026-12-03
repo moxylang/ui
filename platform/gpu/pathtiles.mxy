@@ -1,0 +1,135 @@
+#include <float.h>
+
+struct MxPathTile {
+  MxSceneVector bounds;
+  uint32_t start;
+  uint32_t count;
+  int32_t winding;
+}
+
+struct MxBoundedEdge {
+  MxSceneVector line;
+  float left;
+  float top;
+  float right;
+  float bottom;
+  int direction;
+}
+
+_Static_assert(sizeof(MxPathTile) == 28, "path tile ABI");
+
+static bool mx_path_finite(MxSceneVector line) {
+  return isfinite(line.x) && isfinite(line.y) && isfinite(line.z) && isfinite(line.w);
+}
+
+size_t mx_path_tile_budget() { return 4 * 1024 * 1024; }
+
+int mx_path_tile(const void *edges, size_t count, const void *path_rect, const void *path_clip,
+  float half_stroke, float scale, int rule, size_t *budget, void *context,
+  void (*emit)(void *, const MxPathTile *, size_t, const void *, size_t)) {
+  const size_t max_checks = 2000000, max_tiles = 16384, max_references = 524288;
+  if (!*budget || count < 24 || count > max_checks || !isfinite(scale) ||
+      scale <= 0 || !isfinite(half_stroke)) return 0;
+
+  MxSceneVector rect, clip;
+  memcpy(&rect, path_rect, sizeof(rect));
+  memcpy(&clip, path_clip, sizeof(clip));
+  if (!mx_path_finite(rect) || !mx_path_finite(clip)) return 0;
+  float x = fmaxf(rect.x, clip.x), y = fmaxf(rect.y, clip.y);
+  float right = fminf(rect.x + rect.z, clip.x + clip.z);
+  float bottom = fminf(rect.y + rect.w, clip.y + clip.w);
+  if (x >= right || y >= bottom) {
+    emit(context, null, 0, null, 0);
+    return 1;
+  }
+  float step = 32.0f / scale;
+  float magnitude = fmaxf(fmaxf(fabsf(x), fabsf(y)), fmaxf(fabsf(right), fabsf(bottom)));
+  float epsilon = fmaxf(magnitude * FLT_EPSILON * 4, 0.001f);
+  float winding_margin = epsilon + fmaxf(0.375f / scale, 0.00075f);
+  if (!isfinite(step) || step < epsilon || !isfinite(magnitude)) return 0;
+  float columns_f = ceilf((right - x) / step), rows_f = ceilf((bottom - y) / step);
+  if (!(columns_f >= 1 && columns_f <= max_tiles && rows_f >= 1 && rows_f <= max_tiles)) return 0;
+  size_t columns = (size_t)columns_f, rows = (size_t)rows_f;
+  if (rows > max_tiles / columns || rows > max_checks / count) return 0;
+  size_t area = rows * columns;
+  if (area <= 1) return 0;
+  size_t checks = rows * count;
+
+  MxBoundedEdge *indexed = (MxBoundedEdge *)malloc(count * sizeof(MxBoundedEdge));
+  if (!indexed) return 0;
+  defer free(indexed);
+  for i in 0..count {
+    MxSceneVector line;
+    memcpy(&line, (const uint8_t *)edges + i * sizeof(line), sizeof(line));
+    if (!mx_path_finite(line)) return 0;
+    indexed[i] = MxBoundedEdge{ .line = line, .left = fminf(line.x, line.z),
+      .top = fminf(line.y, line.w), .right = fmaxf(line.x, line.z), .bottom = fmaxf(line.y, line.w),
+      .direction = (line.y < line.w) - (line.y > line.w) };
+  }
+  size_t capacity = count * 12;
+  if (capacity < 2048) capacity = 2048;
+  if (capacity > max_references) capacity = max_references;
+  size_t by_budget = count + *budget / sizeof(MxSceneVector);
+  if (capacity > by_budget) capacity = by_budget;
+  const MxBoundedEdge **band = (const MxBoundedEdge **)malloc(count * sizeof(MxBoundedEdge *));
+  MxSceneVector *copied = (MxSceneVector *)malloc(capacity * sizeof(MxSceneVector));
+  MxPathTile *tiles = (MxPathTile *)malloc(area * sizeof(MxPathTile));
+  defer free(band);
+  defer free(copied);
+  defer free(tiles);
+  if (!band || !copied || !tiles) return 0;
+
+  // Include the antialiasing band around the stroke in the tile's reach.
+  float reach = fmaxf(half_stroke, 0) + fmaxf(1.0f / scale, 1) + epsilon;
+  double work = 0;
+  size_t tile_count = 0, references = 0, extra = 0;
+  for row in 0..rows {
+    float top = y + (float)row * step;
+    float end = fminf(y + (float)(row + 1) * step, bottom);
+    if (top >= end) break;
+    size_t band_count = 0;
+    for i in 0..count {
+      const MxBoundedEdge *edge = &indexed[i];
+      if (edge->top <= end + reach && edge->bottom >= top - reach) band[band_count++] = edge;
+    }
+    if (band_count > (max_checks - checks) / columns) return 0;
+    checks += band_count * columns;
+    for column in 0..columns {
+      float left = x + (float)column * step;
+      float limit = fminf(x + (float)(column + 1) * step, right);
+      if (left >= limit) break;
+      size_t first = references;
+      int winding = 0;
+      for i in 0..band_count {
+        const MxBoundedEdge *edge = band[i];
+        if (!(edge->left <= limit + reach && edge->right >= left - reach)) {
+          if (edge->direction == 0 || edge->top >= end + winding_margin ||
+              edge->bottom <= top - winding_margin || edge->right <= left - winding_margin) continue;
+          if (edge->left > limit + winding_margin && edge->top <= top - winding_margin &&
+              edge->bottom > end + winding_margin) {
+            // Every sample across the tile crosses this edge.
+            winding += edge->direction;
+            continue;
+          }
+        }
+        if (references == capacity) return 0;
+        copied[references++] = edge->line;
+      }
+      size_t size = references - first;
+      work += (double)(limit - left) * (double)(end - top) * (double)size;
+      bool filled = (rule & 1) ? winding % 2 != 0 : winding != 0;
+      if (size || filled) {
+        tiles[tile_count++] = MxPathTile{ .bounds = MxSceneVector{left, top, limit, end},
+          .start = (uint32_t)first, .count = (uint32_t)size, .winding = winding };
+      }
+      extra = (references > count ? references - count : 0) * sizeof(MxSceneVector) +
+        (tile_count > 0 ? tile_count - 1 : 0) * sizeof(MxSceneInstance);
+      if (extra > *budget) return 0;
+    }
+  }
+  double untiled = (double)(right - x) * (double)(bottom - y) * (double)count;
+  if (work >= untiled * 0.75) return 0;
+  *budget -= extra;
+  emit(context, tiles, tile_count, copied, references);
+  return 1;
+}

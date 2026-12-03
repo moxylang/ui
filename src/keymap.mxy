@@ -1,0 +1,326 @@
+namespace ui {
+  enum KeyResult { KeyUnhandled = 0, KeyHandled = 1, KeyPending = 2 };
+
+  struct Keystroke { int key; int modifiers; string name; bool use_key_equivalents; }
+
+  struct KeyBinding {
+    Keystroke[] sequence;
+    Keystroke[] resolved;
+    KeyPredicate? context;
+    Action command;
+    string disabled_action;
+  }
+
+  struct BufferedKey {
+    Event event;
+    Keystroke stroke;
+    string committed;
+  }
+
+  struct KeyCandidate { int depth; Action command; }
+  struct KeyMatch { int depth; KeyBinding binding; }
+  struct KeyMatches { KeyCandidate[] exact; int prefix; }
+
+  Keystroke keystroke(int key, int modifiers) { return Keystroke{ .key = key, .modifiers = modifiers }; }
+
+  static string canonical_key(string value) {
+    if (value == null || value.is_empty()) return null;
+    if (value == " ") return "space";
+    if (value == "\r" || value == "\n") return "enter";
+    if (value == "\t") return "tab";
+    string name = value.lower();
+    match name {
+      "return" => return "enter",
+      "esc" => return "escape",
+      "del" => return "delete",
+      "page-up" => return "pageup",
+      "page-down" => return "pagedown",
+      _ => return name,
+    }
+  }
+
+  Keystroke logical_keystroke(string name, int modifiers) {
+    return Keystroke{ .key = -1, .modifiers = modifiers, .name = canonical_key(name) };
+  }
+
+  static Keystroke key_event(Event event) {
+    string name;
+    match event.key {
+      KeyReturn => name = "enter",
+      KeySpace => name = "space",
+      KeyTab => name = "tab",
+      KeyBackspace => name = "backspace",
+      KeyEscape => name = "escape",
+      KeyDelete => name = "delete",
+      KeyHome => name = "home",
+      KeyEnd => name = "end",
+      KeyLeft => name = "left",
+      KeyRight => name = "right",
+      KeyUp => name = "up",
+      KeyDown => name = "down",
+      KeyPageUp => name = "pageup",
+      KeyPageDown => name = "pagedown",
+      KeyF1 => name = "f1",
+      KeyF2 => name = "f2",
+      KeyF3 => name = "f3",
+      KeyF4 => name = "f4",
+      KeyF5 => name = "f5",
+      KeyF6 => name = "f6",
+      KeyF7 => name = "f7",
+      KeyF8 => name = "f8",
+      KeyF9 => name = "f9",
+      KeyF10 => name = "f10",
+      KeyF11 => name = "f11",
+      KeyF12 => name = "f12",
+      _ => name = canonical_key(event.text),
+    }
+    return Keystroke{ .key = event.key, .modifiers = event.modifiers, .name = name };
+  }
+
+  static bool add_key_binding(App? app, KeyBinding[] *bindings, Keystroke[] sequence, string context,
+    Action command) {
+    if (sequence.len == 0 || command.name == null || command.name.is_empty()) return false;
+    for stroke in sequence {
+      if ((stroke.key < 0 && stroke.name == null) || stroke.modifiers < 0 || stroke.modifiers > 15) return false;
+    }
+    Result<KeyPredicate?> predicate = key_predicate(context);
+    if (predicate.is_err()) return false;
+    (*bindings).push(KeyBinding{ .sequence = sequence, .resolved = resolve_key_sequence(app, sequence),
+      .context = predicate.unwrap(), .command = command });
+    return true;
+  }
+
+  bool bind_action(Window? window, Keystroke[] sequence, string context, Action command) {
+    return window != null && !window.closed &&
+      add_key_binding(window.app, &window.key_bindings, sequence, context, command);
+  }
+
+  bool bind_app_action(App? app, Keystroke[] sequence, string context, Action command) {
+    return app != null && add_key_binding(app, &app.key_bindings, sequence, context, command);
+  }
+
+  Keystroke[] pending_keystrokes(Window window) {
+    Keystroke[] result = [];
+    if (window == null) return result;
+    App? app = window.app;
+    if (app != null && window.keymap_revision != app.keymap_revision) return result;
+    for entry in window.pending_keys { result.push(entry.stroke); }
+    return result;
+  }
+
+  static bool sequence_matches(Keystroke[] sequence, BufferedKey[] input, int count) {
+    if (sequence.len < count) return false;
+    for i in 0..count {
+      Keystroke binding = sequence[i];
+      Keystroke typed = input[i].stroke;
+      if (binding.modifiers != typed.modifiers) return false;
+      if (binding.name != null) {
+        if (binding.name != typed.name) return false;
+      } else if (binding.key != typed.key) return false;
+    }
+    return true;
+  }
+
+  static Keystroke[] effective_key_sequence(KeyBinding binding) {
+    return binding.resolved != null ? binding.resolved : binding.sequence;
+  }
+
+  static void gather_keys(KeyBinding[] bindings, Element[] path, Element[] contexts,
+    BufferedKey[] input, int count, KeyMatch[] *matches, long[] *disabled) {
+    for binding in bindings {
+      if (!sequence_matches(effective_key_sequence(binding), input, count)) continue;
+      int depth = predicate_depth(binding.context, contexts);
+      if (depth < 0) continue;
+      if (binding.command.name == null) (*disabled).push((*matches).len);
+      else if (!listens(path, binding.command.name)) continue;
+      (*matches).push(KeyMatch{ .depth = depth, .binding = binding });
+    }
+  }
+
+  static bool disabled_key(KeyMatch[] matches, long[] disabled, long index) {
+    if (disabled.len == 0) return false;
+    KeyMatch candidate = matches[index];
+    for at in disabled {
+      KeyMatch mask = matches[at];
+      if (mask.depth < candidate.depth || (mask.depth == candidate.depth && at < index)) continue;
+      if (mask.binding.disabled_action != null &&
+          mask.binding.disabled_action != candidate.binding.command.name) continue;
+      if (effective_key_sequence(mask.binding) == effective_key_sequence(candidate.binding)) return true;
+    }
+    return false;
+  }
+
+  static KeyMatches find_keys(Window window, Element[] path, BufferedKey[] input, int count) {
+    Element[] contexts = [];
+    for element in path {
+      if (!element.disabled && element.key_context.len > 0) contexts.push(element);
+    }
+    KeyMatch[] matches;
+    long[] disabled;
+    App? app = window.app;
+    if (app != null) {
+      gather_keys(app.key_bindings, path, contexts, input, count, &matches, &disabled);
+      gather_keys(app.configured_keys, path, contexts, input, count, &matches, &disabled);
+    }
+    gather_keys(window.key_bindings, path, contexts, input, count, &matches, &disabled);
+    KeyMatches result = KeyMatches{ .exact = [], .prefix = -1 };
+    for i, entry in matches {
+      Action command = entry.binding.command;
+      if (command.name == null || disabled_key(matches, disabled, i)) continue;
+      if (entry.binding.sequence.len > count) {
+        if (entry.depth > result.prefix) result.prefix = entry.depth;
+      } else {
+        int at = 0;
+        while (at < result.exact.len && result.exact[at].depth > entry.depth) at++;
+        result.exact.insert(at, KeyCandidate{ .depth = entry.depth, .command = command });
+      }
+    }
+    return result;
+  }
+
+  static bool dispatch_candidates(Window window, Element[] path, KeyCandidate[] candidates) {
+    for candidate in candidates {
+      if (dispatch_path(window, path, candidate.command)) {
+        hide_cursor_for_action(window);
+        return true;
+      }
+      if (window.closed) return true;
+    }
+    return false;
+  }
+
+  static bool deliver_text(Window window, string value) {
+    return notify(by_id(window.root, window.focused), Event{ .kind = EventKind::Text, .text = value });
+  }
+
+  static BufferedKey[] take_keys(Window window) {
+    BufferedKey[] input = window.pending_keys;
+    window.pending_keys = null;
+    if (window.key_timer != 0) {
+      cancel_task(window.key_timer);
+      window.key_timer = 0;
+    }
+    if (input.len > 0) invalidate(window);
+    return input;
+  }
+
+  static void clear_keys(Window window, bool restore_text) {
+    BufferedKey[] input = take_keys(window);
+    if (restore_text) {
+      for entry in input { if (entry.committed != null) deliver_text(window, entry.committed); }
+    }
+  }
+
+  static void sync_keymap(Window window) {
+    App? app = window.app;
+    if (app == null || window.keymap_revision == app.keymap_revision) return;
+    window.keymap_revision = app.keymap_revision;
+    clear_keys(window, true);
+  }
+
+  static void flush_keys(Window window);
+
+  static void wait_keys(Window window, BufferedKey[] input) {
+    window.pending_keys = input;
+    if (window.token != 0 || managed_headless_window(window)) {
+      Observer link = Observer{ .window = window };
+      window.key_timer = after(1, () => {
+        Window? target = link.window;
+        if (target != null && !target.closed) flush_keys(target);
+      });
+    }
+    invalidate(window);
+  }
+
+  static bool replay_key(Window window, BufferedKey entry) {
+    if (default_key(window, entry.event)) return true;
+    return entry.committed != null && deliver_text(window, entry.committed);
+  }
+
+  static KeyResult route_keys(Window window, BufferedKey[] input, bool flushing) {
+    while (input.len > 0 && !window.closed) {
+      Element[] path = focused_path(window);
+      KeyMatches matches = find_keys(window, path, input, input.len);
+      int depth = matches.exact.len > 0 ? matches.exact[0].depth : -1;
+      if (!flushing && matches.prefix >= 0 && matches.prefix >= depth) {
+        wait_keys(window, input);
+        return KeyPending;
+      }
+      if (dispatch_candidates(window, path, matches.exact)) return KeyHandled;
+      if (input.len == 1) return replay_key(window, input[0]) ? KeyHandled : KeyUnhandled;
+
+      // replay the longest completed prefix, then try the remainder in the current focus
+      int consumed = 0;
+      for (int count = input.len - 1; count > 0; count--) {
+        KeyMatches prefix = find_keys(window, path, input, count);
+        if (dispatch_candidates(window, path, prefix.exact)) {
+          consumed = count;
+          break;
+        }
+      }
+      if (consumed == 0) {
+        if (replay_key(window, input[0])) invalidate(window);
+        consumed = 1;
+      }
+      input = input.slice(consumed, input.len);
+    }
+    return KeyUnhandled;
+  }
+
+  static void flush_keys(Window window) {
+    sync_keymap(window);
+    if (route_keys(window, take_keys(window), true) == KeyHandled) invalidate(window);
+  }
+
+  static KeyResult input_key(Window window, Event event) {
+    window.cursor_keyboard_input = true;
+    if ((event.modifiers & (Control | Command)) == 0) hide_cursor_for_text(window, event.text);
+    if (window.prompt != null) return default_key(window, event) ? KeyHandled : KeyUnhandled;
+    sync_keymap(window);
+    if (event.key == KeyEscape && window.pending_keys.len > 0) {
+      clear_keys(window, true);
+      return KeyHandled;
+    }
+    if ((event.key == KeyEscape && (window.dragging || window.scrollbar_drag.id != null)) ||
+        window.composing) {
+      return default_key(window, event) ? KeyHandled : KeyUnhandled;
+    }
+    App? app = window.app;
+    if (window.pending_keys.len == 0 && window.key_bindings.len == 0 &&
+        (app == null || (app.key_bindings.len == 0 && app.configured_keys.len == 0))) {
+      return default_key(window, event) ? KeyHandled : KeyUnhandled;
+    }
+    if (event.repeat && window.pending_keys.len > 0) {
+      Event previous = window.pending_keys.last().event;
+      if (previous.key == event.key && previous.modifiers == event.modifiers) return KeyPending;
+    }
+    BufferedKey[] input = take_keys(window);
+    input.push(BufferedKey{ .event = event, .stroke = key_event(event) });
+    return route_keys(window, input, false);
+  }
+
+  static bool input_text(Window window, string text) {
+    window.cursor_keyboard_input = true;
+    hide_cursor_for_text(window, text);
+    sync_keymap(window);
+    window.composing = false;
+    if (window.pending_keys.len > 0) {
+      int latest = window.pending_keys.len - 1;
+      BufferedKey entry = window.pending_keys[latest];
+      if (text != null) {
+        if (entry.committed == null) entry.committed = text;
+        else entry.committed += text;
+      }
+      window.pending_keys[latest] = entry;
+      return true;
+    }
+    return deliver_text(window, text);
+  }
+
+  static bool input_mark(Window window, Event event) {
+    sync_keymap(window);
+    window.composing = event.text != null && !event.text.is_empty();
+    if (window.composing) clear_keys(window, !event.has_mark_edit || event.replace_start < 0);
+    return notify(by_id(window.root, window.focused), event);
+  }
+}

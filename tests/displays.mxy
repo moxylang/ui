@@ -1,0 +1,117 @@
+#include "ui.mxy"
+using ui;
+
+ref struct Changes {
+  int topology;
+  int moved;
+  int stayed;
+}
+
+static Element view(Window window) {
+  return label(window_display(window).name, 14, Font::Regular, rgb(0));
+}
+
+ref struct BoundsTrace {
+  int calls;
+  WindowGeometry last;
+}
+
+static int bounds_events(App app) {
+  set_quit_mode(app, QuitMode::Explicit);
+  Window window = open_window(app, WindowOptions{ .width = 200, .height = 120,
+    .min_width = 180, .min_height = 100 }, view)!;
+  BoundsTrace trace = BoundsTrace{};
+  Signal changes = window_bounds_changes(window)!;
+  assert(changes != null && changes == window_bounds_changes(window));
+  observe(changes, () => {
+    trace.calls++;
+    trace.last = window_geometry(window);
+  });
+  assert(!resize_window(null, Size{ .w = 240, .h = 150 }));
+  assert(!resize_window(window, Size{ .w = 0, .h = 150 }));
+  assert(!resize_window(window, Size{ .w = 240, .h = NAN }));
+  assert(!resize_window(window, Size{ .w = INFINITY, .h = 150 }));
+  assert(window_geometry(window).content.w == 200 && trace.calls == 0);
+  assert(resize_window(window, Size{ .w = 80, .h = 60 }));
+  assert(window_geometry(window).content.w == 180 && window_geometry(window).content.h == 100);
+  assert(resize_window(window, Size{ .w = 240, .h = 150 }));
+  assert(window_geometry(window).content.w == 240 && trace.calls == 0);
+  assert(test_advance_app(app, 0) && trace.calls == 1);
+  assert(trace.last.content.w == 240 && trace.last.content.h == 150);
+  assert(trace.last.frame.w == 240 && !trace.last.has_origin);
+
+  assert(test_resize(window, 280, 170) && test_resize(window, 240, 150));
+  assert(test_advance_app(app, 0) && trace.calls == 1);
+  assert(test_resize(window, 280, 170));
+  close_window(window);
+  assert(test_advance_app(app, 0) && trace.calls == 1);
+  assert(window_bounds_changes(window) == null);
+  assert(!resize_window(window, Size{ .w = 320, .h = 200 }));
+
+  Window standalone = test_window(120, 80, view)!;
+  observe(window_bounds_changes(standalone)!, () => { trace.calls++; });
+  assert(test_resize(standalone, 150, 85) && trace.calls == 2);
+  assert(test_resize(standalone, 150, 85) && trace.calls == 2);
+  close_window(standalone);
+  return 0;
+}
+
+static int exercise(App app) {
+  Window staying = open_window(app, WindowOptions{}, view)!;
+  assert(staying != null && displays(app).len == 0 && window_display(staying).id == 0);
+  Display studio = Display{ .id = 8, .name = "Studio", .scale = 1, .primary = true,
+    .bounds = bounds(0, 0, 1440, 900), .visible_bounds = bounds(0, 28, 1440, 872), .refresh_hz = 60 };
+  Display booth = Display{ .id = 9, .name = "Booth", .scale = 2,
+    .bounds = bounds(-900, 60, 900, 720), .visible_bounds = bounds(-900, 60, 900, 720), .refresh_hz = 120 };
+  Changes calls = Changes{};
+  observe(display_changes(app), () => { calls.topology++; });
+  observe(window_display_changes(staying), () => { calls.stayed++; });
+  watch(staying, window_display_changes(staying)!);
+
+  assert(!test_set_displays(app, [studio, studio]));
+  assert(test_set_displays(app, [studio, booth]));
+  assert(displays(app).len == 0 && calls.topology == 0);
+  Window moving = open_window(app, WindowOptions{ .placement = WindowPlacement{ .display_id = booth.id } }, view)!;
+  observe(window_display_changes(moving), () => { calls.moved++; });
+  watch(moving, window_display_changes(moving));
+  assert(test_advance_app(app, 0));
+  assert(calls.topology == 1 && calls.stayed == 1 && calls.moved == 1);
+  assert(displays(app).len == 2 && primary_display(app).id == studio.id);
+  assert(moving.root.text == "Booth" && staying.root.text == "Studio");
+  assert(window_display(moving).scale == 2 && window_refresh_interval(moving) == 1.0 / 120);
+  assert(window_display(moving).bounds.x == -900 && window_display(staying).visible_bounds.y == 28);
+
+  assert(!test_set_window_display(moving, 15));
+  assert(test_set_window_display(moving, 0));
+  assert(window_display(moving).id == studio.id && calls.moved == 1);
+  assert(test_advance_app(app, 0) && calls.moved == 2 && calls.topology == 1);
+  assert(moving.root.text == "Studio");
+  assert(test_set_window_display(moving, booth.id));
+  booth.refresh_hz = 90;
+  assert(test_set_displays(app, [studio, booth]));
+  booth.refresh_hz = 144;
+  assert(test_set_displays(app, [studio, booth]));
+  assert(test_advance_app(app, 0));
+  assert(calls.topology == 2 && calls.stayed == 1 && calls.moved == 3);
+  assert(window_refresh_interval(moving) == 1.0 / 144);
+  assert(test_set_displays(app, [studio, booth]) && test_advance_app(app, 0));
+  assert(calls.topology == 2 && calls.moved == 3);
+
+  assert(test_set_displays(app, [studio]) && test_advance_app(app, 0));
+  assert(window_display(moving).id == studio.id && calls.topology == 3 && calls.moved == 4);
+  assert(test_set_displays(app, [studio, booth]) && test_advance_app(app, 0));
+  assert(window_display(moving).id == studio.id && calls.topology == 4 && calls.moved == 4);
+  assert(test_set_displays(app, []) && test_advance_app(app, 0));
+  assert(window_display(moving).id == 0 && window_refresh_interval(staying) == 0);
+
+  close_window(moving);
+  assert(!test_set_window_display(moving, 0));
+  assert(!test_set_window_display(test_window(20, 20, view)!, 0));
+  return 0;
+}
+
+int main() {
+  assert(run_headless(bounds_events) == 0);
+  assert(run_headless(exercise) == 0);
+  return 0;
+}

@@ -1,0 +1,111 @@
+namespace ui {
+  static int mask_for(DropKind kind) {
+    match kind {
+      DropKind::File => return AcceptFiles,
+      DropKind::Text => return AcceptText,
+      DropKind::Item => return AcceptItems,
+    }
+  }
+
+  static bool accepts_drop(Element e, int types) {
+    return !e.disabled && e.on_drop != null && (e.drop_types & types) != 0;
+  }
+
+  static int update_drop(Window window, Point at, int types) {
+    string id = null;
+    int accepted = 0;
+    if (types != 0) {
+      for e in window_hit_path(window, at) {
+        if (accepts_drop(e, types)) {
+          id = e.id;
+          accepted = e.drop_types & types;
+          break;
+        }
+      }
+    }
+    if (window.drop_hovered != id) {
+      window.drop_hovered = id;
+      invalidate(window);
+    }
+    return accepted;
+  }
+
+  static bool dispatch_drop(Window window, Drop drop) {
+    if (drop.value == null) return false;
+    int type = mask_for(drop.kind);
+    for e in window_hit_path(window, drop.at) {
+      if (accepts_drop(e, type) && e.on_drop(drop)) {
+        invalidate(window);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool drop_hovered(Window window, string id) {
+    return id != null && id == window.drop_hovered;
+  }
+
+  bool system_drag_supported() { return !headless_running() && mxp_drag_supported() != 0; }
+
+  static void clear_drag(Window window) {
+    window.dragging = false;
+    window.drag_item = null;
+    window.drag_text = null;
+    window.drag_file = null;
+    window.drop_hovered = null;
+  }
+
+  static void arm_drag(Window window, Element? element, Point at) {
+    clear_drag(window);
+    if (element != null) {
+      window.drag_item = element.drag_item;
+      window.drag_text = element.drag_text;
+      window.drag_file = element.drag_file;
+    }
+    window.drag_origin = at;
+  }
+
+  static bool advance_drag(Window window, Point at) {
+    if (window.drag_item == null && window.drag_text == null && window.drag_file == null) return false;
+    float x = at.x - window.drag_origin.x;
+    float y = at.y - window.drag_origin.y;
+    if (!window.dragging && x * x + y * y < 25) return false;
+    if (window.drag_text != null || window.drag_file != null) {
+      int queued = window.token != 0 ? mxp_drag_export(window.token, window.drag_text, window.drag_file) : 0;
+      window.drag_text = null;
+      window.drag_file = null;
+      if (queued != 0) {
+        clear_drag(window);
+        window.pressed = null;
+        return true;
+      }
+    }
+    if (window.drag_item == null) return false;
+    window.dragging = true;
+    window.drag_at = at;
+    update_drop(window, at, AcceptItems);
+    return true;
+  }
+
+  static bool finish_drag(Window window, Point at) {
+    string item = window.drag_item;
+    bool dragged = window.dragging;
+    clear_drag(window);
+    if (!dragged) return false;
+    window.pressed = null;
+    dispatch_drop(window, Drop{ .kind = DropKind::Item, .at = at, .value = item });
+    return true;
+  }
+
+  static void paint_drag(Window window, Canvas canvas) {
+    if (!window.dragging || !contains(window.viewport, window.drag_at)) return;
+    float width = min(210, text_width(window.drag_item, 13, Font::Semibold) + 24);
+    Bounds rect = bounds(window.drag_at.x + 12, window.drag_at.y + 12, width, 28);
+    paint_quad(canvas, rect, Paint{
+      .fill = rgba(0x14233d, 220), .shadow = rgba(0x1f304b, 76), .blur = 8, .radius = 6,
+    });
+    canvas.clip = intersect(canvas.clip, inset_bounds(rect, inset(9, 3)));
+    paint_text(canvas, window.drag_item, rect.x + 10, rect.y + 5, 13, Font::Semibold, rgb(0xffffff));
+  }
+}

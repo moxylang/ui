@@ -1,0 +1,84 @@
+#include "ui.mxy"
+using ui;
+
+static void ring(Path shape, float x, float y, float radius) {
+  move_to(shape, Point{ .x = x + radius, .y = y });
+  for i in 1..24 {
+    float angle = i * (6.283185307f / 24);
+    line_to(shape, Point{ .x = x + cosf(angle) * radius, .y = y + sinf(angle) * radius });
+  }
+  close_path(shape);
+}
+
+static Path rings() {
+  Path shape = path();
+  for row in 0..5 {
+    for col in 0..5 {
+      float x = 21 + col * 34.6f + (row % 2) * 9.9f;
+      float y = 20 + row * 36.8f;
+      ring(shape, x, y, 17.2f);
+      ring(shape, x, y, 8.3f);
+    }
+  }
+  return shape;
+}
+
+static void scene(Canvas frame, Path shape) {
+  paint_quad(frame, frame.bounds, Paint{ .fill = rgb(0x15253a) });
+  paint_quad(frame, bounds(5, 8, 419, 220), Paint{ .fill = rgb(0x2c4058), .radius = 7 });
+  Paint paint = Paint{ .fill = 0xe4b96abbu, .end = 0x64c7b8e0u, .gradient = true,
+    .axis = Gradient::Horizontal, .stroke = 0xecdcffe0u, .border = 2.75f };
+  Canvas cut = frame;
+  cut.clip = bounds(23.4f, 32.35f, 402.1f, 184.2f);
+  paint_path(cut, shape, Point{ .x = 10.27f, .y = 14.41f }, paint, FillRule::EvenOdd);
+  cut.opacity = 0.78f;
+  paint.axis = Gradient::Vertical;
+  paint_path(cut, shape, Point{ .x = 219.3f, .y = 19.17f }, paint, FillRule::NonZero);
+
+  Path line = path();
+  move_to(line, Point{ .x = 0, .y = 0 });
+  for i in 1..96 {
+    line_to(line, Point{ .x = i * 4.0f, .y = sinf(i * 0.28f) * 7 });
+  }
+  paint_path(frame, line, Point{ .x = 17.25f, .y = 244.3f },
+    Paint{ .border = 1.9f, .stroke = rgb(0x9bf3d5) }, FillRule::NonZero);
+  paint_quad(frame, bounds(185.6f, 101.2f, 56.8f, 47.6f),
+    Paint{ .fill = 0xd2506b80u, .radius = 3 });
+}
+
+static void seeded_scene(Canvas frame) {
+  Path rectangle = path();
+  for i in 0..6 {
+    move_to(rectangle, Point{ .x = -60, .y = -70 });
+    line_to(rectangle, Point{ .x = -60, .y = 200 });
+    line_to(rectangle, Point{ .x = 260, .y = 200 });
+    line_to(rectangle, Point{ .x = 260, .y = -70 });
+    close_path(rectangle);
+  }
+  paint_quad(frame, frame.bounds, Paint{ .fill = rgb(0x15253a) });
+  frame.clip = bounds(6, 8, 80, 110);
+  Paint ink = Paint{ .fill = rgb(0x6cc3b6) };
+  paint_path(frame, rectangle, Point{}, ink, FillRule::NonZero);
+  frame.clip = bounds(100, 8, 80, 110);
+  paint_path(frame, rectangle, Point{}, ink, FillRule::EvenOdd);
+}
+
+int main(string[] args) {
+  Path shape = rings();
+  assert(shape.edges.len == 1200);
+  if (args.len > 1) {
+    Window window = test_window(430, 265, (Window target) => {
+      (void)target;
+      return canvas((Canvas frame) => scene(frame, shape));
+    })!;
+    assert(snapshot(window, args[1]));
+  }
+  if (args.len > 2) {
+    Window window = test_window(190, 130, (Window target) => {
+      (void)target;
+      return canvas(seeded_scene);
+    })!;
+    assert(snapshot(window, args[2]));
+  }
+  return 0;
+}

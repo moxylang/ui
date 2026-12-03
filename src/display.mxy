@@ -1,0 +1,165 @@
+namespace ui {
+  struct Display {
+    uint64_t id;
+    string name;
+    Bounds bounds;
+    Bounds visible_bounds;
+    float scale;
+    bool primary;
+    double refresh_hz;
+  }
+
+  struct NativeDisplay {
+    uint64_t id;
+    const char *name;
+    Bounds bounds;
+    Bounds visible_bounds;
+    float scale;
+    int primary;
+    double refresh_hz;
+  }
+
+  static void collect_display(void *context, const void *data) {
+    Display[] *items = (Display[] *)context;
+    const NativeDisplay *source = (const NativeDisplay *)data;
+    double hz = source->refresh_hz;
+    (*items).push(Display{ .id = source->id, .name = string(source->name), .bounds = source->bounds,
+      .visible_bounds = source->visible_bounds, .scale = source->scale, .primary = source->primary != 0,
+      .refresh_hz = isfinite(hz) && hz > 0 ? hz : 0 });
+  }
+
+  static Display[] read_displays() {
+    Display[] items = [];
+    mxp_displays(&items, collect_display);
+    return items;
+  }
+
+  Display[] displays(App? app) { return app != null ? app.display_list : []; }
+
+  Display primary_display(App? app) {
+    for display in displays(app) { if (display.primary) return display; }
+    return Display{};
+  }
+
+  static Display display_by_id(Display[] items, uint64_t id) {
+    if (!id) return Display{};
+    for display in items { if (display.id == id) return display; }
+    return Display{};
+  }
+
+  Display window_display(Window? window) {
+    if (window == null || window.closed) return Display{};
+    App? app = window.app;
+    if (window.token) return display_by_id(displays(app), mxp_window_display(window.token));
+    if (!managed_headless_window(window)) return Display{};
+    Display[] items = displays(app);
+    Display placed = display_by_id(items, window.headless_display);
+    if (placed.id || !items.len) return placed;
+    Display primary = primary_display(app);
+    return primary.id ? primary : items[0];
+  }
+
+  Display active_display(App? app) { return window_display(active_window(app)); }
+
+  double window_refresh_interval(Window window) {
+    double hz = window_display(window).refresh_hz;
+    return hz > 0 ? 1.0 / hz : 0;
+  }
+
+  Signal? window_display_changes(Window? window) {
+    if (window == null || window.closed) return null;
+    if (window.display_signal == null) {
+      window.observed_display = window_display(window);
+      window.display_signal = signal();
+    }
+    return window.display_signal;
+  }
+
+  static void notify_window_display(Window window) {
+    if (window.closed || window.display_signal == null) return;
+    Display before = window.observed_display;
+    Display after = window_display(window);
+    if (before.id == after.id && before.name == after.name && before.scale == after.scale &&
+        before.primary == after.primary && before.refresh_hz == after.refresh_hz &&
+        same_bounds(before.bounds, after.bounds) &&
+        same_bounds(before.visible_bounds, after.visible_bounds)) return;
+    window.observed_display = after;
+    emit(window.display_signal);
+  }
+
+  static void schedule_window_display(Window window) {
+    if (window.display_signal == null || window.display_task != 0) return;
+    Observer target = Observer{ .window = window };
+    window.display_task = after(0, () => {
+      Window? live = target.window;
+      if (live == null || live.closed) return;
+      live.display_task = 0;
+      App? app = live.app;
+      if (app != null && app.display_task == 0) notify_window_display(live);
+    });
+  }
+
+  Signal? display_changes(App? app) {
+    if (app == null || app.stopping) return null;
+    if (app.display_signal == null) app.display_signal = signal();
+    return app.display_signal;
+  }
+
+  static void schedule_display_refresh() {
+    App? app = running;
+    if (app == null || app.stopping || app.display_task) return;
+    app.display_task = after(0, () => {
+      app.display_task = 0;
+      HeadlessRuntime? host = app.headless;
+      app.display_list = host != null ? host.displays : read_displays();
+      Window[] windows = app.windows;
+      if (app.headless != null) {
+        for window in windows {
+          if (window.headless_display && display_by_id(app.display_list, window.headless_display).id == 0)
+            window.headless_display = 0;
+        }
+      }
+      for window in windows { notify_window_display(window); }
+      emit(app.display_signal);
+    });
+  }
+
+  static bool finite_display_bounds(Bounds bounds) {
+    return isfinite(bounds.x) && isfinite(bounds.y) && isfinite(bounds.w) && isfinite(bounds.h) &&
+      bounds.w >= 0 && bounds.h >= 0;
+  }
+
+  bool test_set_displays(App? app, Display[] topology) {
+    HeadlessRuntime? host = app != null ? app.headless : null;
+    if (app == null || app != running || host == null || app.stopping || app.quit_requested)
+      return false;
+    map[uint64_t, bool] seen = {};
+    bool primary = false;
+    for display in topology {
+      if (!display.id || seen.has(display.id) || (primary && display.primary) ||
+          !isfinite(display.scale) || display.scale <= 0 ||
+          !isfinite(display.refresh_hz) || display.refresh_hz < 0 ||
+          !finite_display_bounds(display.bounds) || !finite_display_bounds(display.visible_bounds))
+        return false;
+      seen[display.id] = true;
+      primary = primary || display.primary;
+    }
+    if (host.displays == topology) return true;
+    host.displays = topology;
+    schedule_display_refresh();
+    return true;
+  }
+
+  bool test_set_window_display(Window window, uint64_t id) {
+    App? app = headless_app(window);
+    if (app == null || window.closed || app != running || app.stopping || app.quit_requested)
+      return false;
+    HeadlessRuntime? host = app.headless;
+    if (host == null || (id != 0 && display_by_id(host.displays, id).id == 0)) return false;
+    if (window.headless_display == id) return true;
+    window.headless_display = id;
+    schedule_window_display(window);
+    invalidate(window);
+    return true;
+  }
+}

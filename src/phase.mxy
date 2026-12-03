@@ -1,0 +1,34 @@
+namespace ui {
+  struct AnimationPhase { float value; }
+
+  AnimationPhase phase_for(bool target) {
+    return AnimationPhase{ .value = target ? 1 : 0 };
+  }
+
+  AnimationPhase phase_clamp(AnimationPhase phase, float first, float second) {
+    return AnimationPhase{ .value = clamp(phase.value, min(first, second), max(first, second)) };
+  }
+
+  AnimationPhase phase_between(AnimationPhase phase, float start, float end) {
+    if (start == end) return phase_for(phase.value >= start);
+    return AnimationPhase{ .value = ((double)phase.value - start) / ((double)end - start) };
+  }
+
+  float phase_lerp(AnimationPhase phase, float from, float to) {
+    return (float)((double)from + ((double)to - from) * phase.value);
+  }
+
+  Point phase_point(AnimationPhase phase, Point from, Point to) {
+    return Point{ .x = phase_lerp(phase, from.x, to.x), .y = phase_lerp(phase, from.y, to.y) };
+  }
+
+  uint32_t phase_rgba(AnimationPhase phase, uint32_t from, uint32_t to) {
+    uint32_t color = 0;
+    for i in 0..4 {
+      int shift = i * 8;
+      float channel = phase_lerp(phase, (from >> shift) & 255, (to >> shift) & 255);
+      color |= (uint32_t)(clamp(channel, 0, 255) + 0.5f) << shift;
+    }
+    return color;
+  }
+}

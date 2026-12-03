@@ -1,0 +1,317 @@
+#include "../../src/ui.mxy"
+using ui;
+
+static SurfaceStream? layer_amber;
+static SurfaceStream? layer_cyan;
+
+static void draw_paint_layers(Canvas frame, float y, bool nested) {
+  if (layer_amber == null) {
+    layer_amber = surface_stream();
+    layer_cyan = surface_stream();
+    uint8_t[] amber = [236, 155, 84, 255];
+    uint8_t[] cyan = [52, 143, 148, 255];
+    assert(present_surface(null, layer_amber, 1, 1, 4, amber));
+    assert(present_surface(null, layer_cyan, 1, 1, 4, cyan));
+  }
+  fn(Canvas) draw = (Canvas layer) => {
+    assert(paint_surface(layer, layer_amber, bounds(8, y + 4, 16, 16), 0, ImageFit::Stretch));
+    assert(paint_surface(layer, layer_cyan, bounds(30, y + 4, 16, 16), 0, ImageFit::Stretch));
+    assert(paint_surface(layer, layer_amber, bounds(52, y + 4, 16, 16), 0, ImageFit::Stretch));
+    fn(Canvas) overlay = (Canvas upper) => {
+      paint_quad(upper, bounds(112, y + 7, 48, 35), Paint{ .fill = rgb(0x425ca8) });
+    };
+    if (nested) paint_layer(layer, overlay);
+    else overlay(layer);
+    paint_quad(layer, bounds(98, y + 16, 54, 33), Paint{ .fill = rgb(0xbe555a) });
+  };
+  if (nested) paint_layer(frame, draw);
+  else draw(frame);
+  paint_quad(frame, bounds(140, y + 20, 24, 13), Paint{ .fill = rgb(0xecc76d) });
+}
+
+static void draw_surface_revisions(Canvas frame, float y) {
+  SurfaceStream stream = surface_stream();
+  uint8_t[] amber = [236, 155, 84, 255];
+  uint8_t[] cyan = [52, 143, 148, 255];
+  paint_layer(frame, (Canvas layer) => {
+    assert(present_surface(null, stream, 1, 1, 4, amber));
+    assert(paint_surface(layer, stream, bounds(8, y, 16, 16), 0, ImageFit::Stretch));
+    assert(present_surface(null, stream, 1, 1, 4, cyan));
+    assert(paint_surface(layer, stream, bounds(30, y, 16, 16), 0, ImageFit::Stretch));
+  });
+}
+
+static Path rectangle(int copies) {
+  Path result = path();
+  for i in 0..copies {
+    (void)i;
+    move_to(result, Point{ .x = 0, .y = 0 });
+    line_to(result, Point{ .x = 224, .y = 0 });
+    line_to(result, Point{ .x = 224, .y = 40 });
+    line_to(result, Point{ .x = 0, .y = 40 });
+    close_path(result);
+  }
+  return result;
+}
+
+static void paint_outlines(Canvas frame) {
+  uint32_t violet = rgb(0x30265a);
+  paint_quad(frame, bounds(8, 184, 60, 44), Paint{
+    .fill = rgb(0x2e6385), .stroke = rgb(0xb6504c),
+    .corner_radii = Corners{ .top_left = 14, .bottom_right = 18 },
+    .border_widths = Insets{ .top = 3, .right = 8, .left = 5 },
+  });
+  paint_quad(frame, bounds(76, 184, 88, 44), Paint{
+    .fill = rgb(0xe1ecf0), .stroke = violet, .border_widths = Insets{ .top = 4 },
+    .border_style = BorderStyle::Dashed,
+  });
+  paint_quad(frame, bounds(174, 184, 60, 44), Paint{
+    .background = solid_background(rgb(0xe1ecf0)), .stroke = violet, .border = 4, .radius = 12,
+    .border_style = BorderStyle::Dashed,
+  });
+}
+
+static void draw_transformed_path(Canvas frame) {
+  Path ellipse = path();
+  move_to(ellipse, Point{-14, 0});
+  arc_to(ellipse, Point{14, 6}, 0, false, true, Point{14, 0});
+  arc_to(ellipse, Point{14, 6}, 0, false, true, Point{-14, 0});
+  close_path(ellipse);
+  add_polygon(ellipse, [Point{-4, -2}, Point{4, -2}, Point{0, 2}], true);
+  Path scaled = transform_path(ellipse, path_transform(90, 1.2f, 2.75f, Point{197, 60}));
+  frame.clip = intersect(frame.clip, bounds(186, 40, 34, 40));
+  paint_path(frame, scaled, Point{}, Paint{ .fill = rgb(0x254fa6) }, FillRule::EvenOdd);
+}
+
+static void draw_paint_scene(Canvas frame) {
+  paint_quad(frame, frame.bounds, Paint{ .fill = rgb(0xffffff) });
+  Background rgb_fill = linear_gradient(90, color_stop(rgb(0xff0000), 0.25f),
+    color_stop(rgb(0x0000ff), 0.75f));
+  Background lab_fill = rgb_fill;
+  lab_fill.color_space = GradientSpace::Oklab;
+  paint_quad(frame, bounds(0, 0, 80, 40), Paint{ .background = rgb_fill });
+  paint_quad(frame, bounds(80, 0, 80, 40), Paint{ .background = lab_fill });
+  Background step = linear_gradient(0, color_stop(rgb(0x000000), 0.5f),
+    color_stop(rgb(0xffffff), 0.5f));
+  paint_quad(frame, bounds(160, 0, 80, 40), Paint{ .background = step });
+  Background diagonal = linear_gradient(45, color_stop(rgb(0x000000), 0),
+    color_stop(rgb(0xffffff), 1));
+  paint_quad(frame, bounds(0, 40, 40, 40), Paint{ .background = diagonal });
+  paint_quad(frame, bounds(40, 40, 40, 40), Paint{ .background = checkerboard(rgb(0x223344), 10) });
+  paint_quad(frame, bounds(80, 40, 40, 40), Paint{ .background = pattern_slash(rgb(0x223344), 3, 5) });
+  Canvas washed = frame;
+  washed.opacity = 0.5f;
+  paint_quad(washed, bounds(120, 40, 40, 40), Paint{
+    .background = solid_background(rgb(0xff0000)), .stroke = rgb(0x00ff00),
+    .radius = 8, .border = 3 });
+  draw_transformed_path(frame);
+
+  paint_outlines(frame);
+  Canvas clipped = frame;
+  clipped.clip = bounds(11.5f, 91.25f, 211.25f, 25.25f);
+  paint_path(clipped, rectangle(1), Point{ .x = 8, .y = 84 },
+    Paint{ .background = lab_fill }, FillRule::NonZero);
+  clipped.clip.y += 48;
+  paint_path(clipped, rectangle(12), Point{ .x = 8, .y = 132 },
+    Paint{ .background = lab_fill }, FillRule::NonZero);
+
+  clipped.clip = intersect(frame.clip, bounds(18, 230, 17, 13));
+  paint_strikethrough(clipped, Point{16.24f, 233.75f}, 20.24f,
+    StrikethroughStyle{ .color = rgb(0x254fa6), .thickness = 1.25f });
+  paint_strikethrough(frame, Point{108.22f, 236.25f}, 46,
+    StrikethroughStyle{ .color = rgb(0x129153), .thickness = 0.12f });
+
+  paint_quad(frame, bounds(8, 252, 52, 36), Paint{
+    .fill = rgb(0xe1ecf0), .shadow = rgb(0x000000), .blur = 6, .shadow_y = 10,
+    .corner_radii = Corners{ .top_left = 15, .bottom_right = 15 },
+  });
+  clipped.clip = bounds(108, 255, 48, 40);
+  clipped.opacity = 0.5f;
+  paint_quad(clipped, bounds(102, 252, 70, 36), Paint{
+    .fill = rgb(0x0000ff), .stroke = rgba(0xff0000, 128),
+    .border_widths = Insets{ .left = 14 },
+  });
+
+  clipped = frame;
+  clipped.clip = intersect(frame.clip, bounds(184, 246, 42, 46));
+  paint_underline(clipped, Point{ .x = 178, .y = 250 }, 54,
+    UnderlineStyle{ .color = rgb(0xcc3344), .thickness = 3, .wavy = true });
+  clipped.opacity = 0.5f;
+  paint_underline(clipped, Point{ .x = 178, .y = 272 }, 54,
+    UnderlineStyle{ .color = rgb(0x0000ff), .thickness = 3, .wavy = true });
+  paint_underline(frame, Point{ .x = 178, .y = 292 }, 54,
+    UnderlineStyle{ .color = rgb(0x000000), .thickness = 2 });
+}
+
+static void draw_rich_decoration_scene(Canvas frame, float y) {
+  TextFormat first = TextFormat{
+    .size = 16, .font = Font::Mono, .color = rgb(0x222222), .effects = Underline | Strike,
+    .underline = UnderlineStyle{ .color = rgb(0xc7453c), .thickness = 2, .wavy = true },
+    .strikethrough = StrikethroughStyle{ .color = rgb(0x129153), .thickness = 3 },
+  };
+  TextFormat second = first;
+  second.color = rgb(0x254fa6);
+  paint_rich(frame, [formatted_span("AAAA", first)], 8, y);
+  paint_rich(frame, [formatted_span("AA", first), formatted_span("", TextFormat{}),
+    formatted_span("AA", second)], 108, y);
+}
+
+static void draw_underline_exclusions(Canvas frame, float y) {
+  UnderlineStyle wave = UnderlineStyle{ .color = rgb(0xcc3344), .thickness = 2, .wavy = true };
+  Canvas clipped = frame;
+  clipped.clip = intersect(frame.clip, bounds(16, y, 107, 28));
+  clipped.opacity = 0.6f;
+  paint_underline(clipped, Point{8, y + 2}, 124, wave);
+  paint_underline_with_exclusions(clipped, Point{8, y + 15}, 124, wave, [
+    UnderlineExclusion{ .start = 78, .end = 84 },
+    UnderlineExclusion{ .start = 39, .end = 57 },
+    UnderlineExclusion{ .start = 120, .end = 160 },
+    UnderlineExclusion{ .start = 28, .end = 42 },
+    UnderlineExclusion{ .start = 73, .end = 65 },
+    UnderlineExclusion{ .start = -8, .end = 7 },
+  ]);
+  UnderlineStyle straight = UnderlineStyle{ .color = rgb(0x254fa6), .thickness = 1.2f };
+  paint_underline_with_exclusions(frame, Point{10.24f, y + 28.25f}, 81.25f, straight, [
+    UnderlineExclusion{ .start = 40, .end = 60 },
+    UnderlineExclusion{ .start = 8, .end = 20 },
+    UnderlineExclusion{ .start = 35, .end = 42 },
+  ]);
+  paint_underline_with_exclusions(frame, Point{10, y + 34}, 82, straight, [
+    UnderlineExclusion{ .start = 0, .end = 100 },
+  ]);
+}
+
+
+static void draw_shadow_scene(Canvas frame) {
+  Canvas clipped = frame;
+  clipped.clip = intersect(frame.clip, bounds(15, 314, 65, 42));
+  paint_quad(clipped, bounds(12, 318, 48, 30), Paint{ .fill = rgb(0xe2ebee), .radius = 6,
+    .shadows = [
+      BoxShadow{ .color = rgb(0xc7453c), .offset = Point{8, 5}, .spread_radius = 4 },
+      BoxShadow{ .color = rgb(0x254fa6), .offset = Point{16, 12}, .spread_radius = 2 },
+    ],
+  });
+  paint_quad(frame, bounds(95, 318, 54, 32), Paint{ .fill = rgb(0xe2ebee),
+    .stroke = rgb(0x129153), .border = 2, .corner_radii = Corners{ .top_left = 10 },
+    .shadows = [BoxShadow{ .color = rgb(0xc7453c), .offset = Point{5, 3},
+      .spread_radius = 3, .inset = true }],
+  });
+  paint_quad(frame, bounds(183, 321, 36, 23), Paint{ .fill = rgb(0xe2ebee), .radius = 6,
+    .shadows = [BoxShadow{ .color = rgba(0x000000, 180), .offset = Point{2, 4}, .blur_radius = 4 }],
+  });
+  paint_inset_shadows(frame, bounds(96, 363, 48, 20), Corners{},
+    [BoxShadow{ .color = rgb(0x254fa6), .spread_radius = 50, .inset = true }]);
+  paint_drop_shadows(frame, bounds(12, 363, 48, 20), Corners{},
+    [BoxShadow{ .color = rgb(0xc7453c), .spread_radius = -50 }]);
+  paint_quad(frame, bounds(162, 365, 48, 19), Paint{ .fill = rgb(0xffffff), .radius = 3,
+    .shadows = [BoxShadow{ .color = rgba(0x000000, 190), .blur_radius = 2,
+      .spread_radius = 2, .inset = true }],
+  });
+}
+
+static void draw_arc_scene(Canvas frame) {
+  Path ellipse = path();
+  move_to(ellipse, Point{16, 425});
+  arc_to(ellipse, Point{28, 17}, 0, false, true, Point{72, 425});
+  relative_arc_to(ellipse, Point{28, 17}, 0, false, true, Point{-56, 0});
+  close_path(ellipse);
+  add_polygon(ellipse, [Point{42, 416}, Point{55, 425}, Point{42, 434}, Point{29, 425}], true);
+  Canvas clipped = frame;
+  clipped.clip = intersect(frame.clip, bounds(22, 400, 47, 51));
+  paint_path(clipped, ellipse, Point{}, Paint{ .fill = rgb(0x254fa6) }, FillRule::EvenOdd);
+
+  Path half = path();
+  move_to(half, Point{94, 425});
+  arc_to(half, Point{32, 16}, 0, false, false, Point{158, 425});
+  close_path(half);
+  paint_path(frame, half, Point{}, Paint{ .fill = rgb(0x129153) }, FillRule::NonZero);
+
+  Path rotated = path();
+  move_to(rotated, Point{203, 404});
+  arc_to(rotated, Point{20, 11}, 90, false, true, Point{203, 444});
+  arc_to(rotated, Point{20, 11}, 90, false, true, Point{203, 404});
+  close_path(rotated);
+  paint_path(frame, rotated, Point{}, Paint{ .fill = rgb(0xc7453c) }, FillRule::NonZero);
+}
+
+static void draw_stroke_scene(Canvas frame) {
+  Path line = path();
+  add_polygon(line, [Point{0, 0}, Point{76, 0}], false);
+  Paint blue = { .fill = rgb(0x254fa6) };
+  paint_stroked_path(frame, line, Point{15, 473}, blue,
+    PathStroke{ .width = 10, .cap = StrokeCap::Butt });
+  Path short_line = path();
+  add_polygon(short_line, [Point{0, 0}, Point{32, 0}], false);
+  paint_stroked_path(frame, short_line, Point{105, 473}, blue,
+    PathStroke{ .width = 10, .cap = StrokeCap::Round });
+  paint_stroked_path(frame, short_line, Point{164, 473}, blue,
+    PathStroke{ .width = 10, .cap = StrokeCap::Square });
+
+  Canvas clipped = frame;
+  clipped.clip = intersect(frame.clip, bounds(20, 488, 100, 32));
+  paint_stroked_path(clipped, line, Point{14, 506}, Paint{ .fill = rgb(0x129153) },
+    PathStroke{ .width = 6, .dashes = [9.0f, 7.0f, 3.0f] });
+  Path arc = path();
+  move_to(arc, Point{-15, 0});
+  arc_to(arc, Point{15, 12}, 0, false, true, Point{15, 0});
+  paint_stroked_path(frame, arc, Point{185, 510}, Paint{ .fill = rgb(0xc7453c) },
+    PathStroke{ .width = 6, .cap = StrokeCap::Round, .join = StrokeJoin::Round });
+
+  Path crossing = path();
+  add_polygon(crossing, [Point{209, 501}, Point{233, 501}], false);
+  add_polygon(crossing, [Point{221, 489}, Point{221, 516}], false);
+  paint_stroked_path(frame, crossing, Point{}, blue, PathStroke{ .width = 7 });
+}
+
+static void draw_image_style_scene(Canvas frame, float y) {
+  string source = "tests/assets/pixel.png";
+  ImageStyle styled = { .radius = 22, .grayscale = true,
+    .corner_radii = Corners{ .top_left = 22, .bottom_right = 16 } };
+  paint_image(frame, source, bounds(8, y, 56, 56), 0, ImageFit::Stretch);
+  paint_styled_image_at_state(frame, source, bounds(76, y, 56, 56), styled, 0);
+
+  Canvas clipped = frame;
+  clipped.opacity *= 0.5f;
+  clipped.clip = intersect(frame.clip, bounds(176, y, 62, 48));
+  styled.fit = ImageFit::Contain;
+  paint_styled_image(clipped, source, bounds(156, y, 72, 48), styled);
+
+  paint_styled_image(frame, "tests/assets/vector.svg", bounds(76, y + 64, 60, 40),
+    ImageStyle{ .grayscale = true });
+  paint_svg_data(frame, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'>"
+    "<path d='M0 0h20v20H0z'/></svg>", bounds(156, y + 64, 48, 48),
+    SvgStyle{ .tinted = true, .tint = rgb(0xe02030), .grayscale = true,
+      .corner_radii = Corners{ .top_left = 18 },
+      .transform = svg_transform(1.5707963268f, 1, 1, Point{8, 0}) });
+}
+
+static SurfaceStream? fit_surface;
+
+static void draw_image_fit_scene(Canvas frame, float y) {
+  if (fit_surface == null) {
+    fit_surface = surface_stream();
+    uint8_t[] pixels = [];
+    for row in 0..10 {
+      for x in 0..20 {
+        pixels.push(x < 10 ? 224 : 16);
+        pixels.push(x < 10 ? 32 : 192);
+        pixels.push(x < 10 ? 48 : 96);
+        pixels.push(255);
+      }
+    }
+    assert(present_surface(null, fit_surface, 20, 10, 80, pixels));
+  }
+  paint_quad(frame, bounds(0, y, 240, 58), Paint{ .fill = rgb(0xffffff) });
+  Bounds[] boxes = [bounds(8, y, 44, 24), bounds(64, y, 12, 12),
+    bounds(112, y, 36, 24), bounds(160, y, 7, 6)];
+  for i in 0..boxes.len {
+    ImageFit mode = i < 2 ? ImageFit::ScaleDown : ImageFit::None;
+    Bounds box = boxes[i];
+    assert(paint_surface(frame, fit_surface, box, 0, mode));
+    box.y += 28;
+    paint_svg_data(frame, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 10'>"
+      "<path fill='#e02030' d='M0 0h10v10H0z'/><path fill='#10c060' d='M10 0h10v10H10z'/></svg>",
+      box, SvgStyle{ .fit = mode });
+  }
+}
+

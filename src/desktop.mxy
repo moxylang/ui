@@ -1,0 +1,39 @@
+namespace ui {
+  static bool desktop_active() {
+    App? app = running;
+    return app != null && !app.stopping && app.headless == null;
+  }
+
+  static bool scheme_letter(int c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+  }
+
+  static bool absolute_url(string url) {
+    if (url.len == 0 || !scheme_letter(url[0])) return false;
+    int colon = 0;
+    for i in 1..url.len {
+      int c = url[i];
+      if (c == ':') { colon = i; break; }
+      if (!scheme_letter(c) && !(c >= '0' && c <= '9') && c != '+' && c != '-' && c != '.')
+        return false;
+    }
+    if (colon == 0 || colon == url.len - 1) return false;
+    for i in colon + 1..url.len {
+      int c = url[i] & 255;
+      if (c <= ' ' || c == 127 || c == '\\') return false;
+    }
+    return true;
+  }
+
+  bool open_url(string url) {
+    return desktop_active() && absolute_url(url) && mxp_open_url(url) != 0;
+  }
+
+  bool open_with_system(string path) {
+    return desktop_active() && path.len > 0 && mxp_open_with_system(path) != 0;
+  }
+
+  bool reveal_path(string path) {
+    return desktop_active() && path.len > 0 && mxp_reveal_path(path) != 0;
+  }
+}

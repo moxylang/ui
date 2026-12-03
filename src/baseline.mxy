@@ -1,0 +1,50 @@
+namespace ui {
+  static Baseline element_baseline(Element e, float width, float height) {
+    if (e.baseline_width == width && e.baseline_height == height) {
+      return Baseline{ .y = e.fitted_baseline, .present = e.has_fitted_baseline };
+    }
+    Style s = e.style;
+    Bounds area = inset_bounds(bounds(0, 0, width, height), s.padding);
+    Baseline found = Baseline{};
+    if (e.wrap_text) {
+      wrapped_height(e, area.w);
+      if (e.text_lines.len > 0) {
+        TextLine first = e.text_lines[0];
+        float y = -1;
+        if (first.direction == TextDirection::Auto)
+          y = mxp_text_baseline(first.text.is_empty() ? " " : first.text, e.text_size, (int)e.font);
+        else directed_label_metrics(e, first.text, first.direction, &y);
+        if (y >= 0) found = Baseline{ .y = y + s.padding.top, .present = true };
+      }
+    } else if (e.text_baseline >= 0) {
+      found = Baseline{ .y = e.text_baseline, .present = true };
+    } else if (s.axis == Axis::Overlay) {
+      for item in layout_children(e) {
+        Size size = child_size(item, area, s.axis, s.align);
+        found = element_baseline(item, size.w, size.h);
+        if (!found.present) continue;
+        found.y += area.y + cross_offset(s.align, area.h - size.h);
+        break;
+      }
+    } else if (e.children.len > 0) {
+      bool block = s.axis == Axis::Block;
+      found = layout_plan(e, layout_children(e), block ? width : area.w, block ? height : area.h,
+        false, true).baseline;
+      if (found.present && !block) found.y += area.y;
+    }
+    e.baseline_width = width;
+    e.baseline_height = height;
+    e.fitted_baseline = found.y;
+    e.has_fitted_baseline = found.present;
+    return found;
+  }
+
+  static int measure_layout_baseline(void *raw, uint32_t index, float width, float height, float *out) {
+    LayoutMeasure *context = (LayoutMeasure *)raw;
+    LayoutChild child = context->items[index];
+    if (child.block) return 0;
+    Baseline baseline = element_baseline(child.element, width, height);
+    *out = baseline.y;
+    return baseline.present ? 1 : 0;
+  }
+}

@@ -1,0 +1,41 @@
+namespace ui {
+  struct Point { float x; float y; }
+  struct Size { float w; float h; }
+  struct Bounds { float x; float y; float w; float h; }
+  struct Insets { float top; float right; float bottom; float left; }
+  struct Corners { float top_left; float top_right; float bottom_right; float bottom_left; }
+
+  float min(float a, float b) { return a < b ? a : b; }
+  float max(float a, float b) { return a > b ? a : b; }
+  float clamp(float n, float lo, float hi) { return min(max(n, lo), hi); }
+
+  Bounds bounds(float x, float y, float width, float height) {
+    return Bounds{ .x = x, .y = y, .w = max(0, width), .h = max(0, height) };
+  }
+
+  static bool same_bounds(Bounds a, Bounds b) {
+    return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
+  }
+
+  Insets inset(float x, float y) {
+    return Insets{ .top = y, .bottom = y, .left = x, .right = x };
+  }
+
+  Bounds inset_bounds(Bounds rect, Insets pad) {
+    return bounds(rect.x + pad.left, rect.y + pad.top,
+      rect.w - pad.left - pad.right, rect.h - pad.top - pad.bottom);
+  }
+
+  Bounds intersect(Bounds a, Bounds b) {
+    float x = max(a.x, b.x);
+    float y = max(a.y, b.y);
+    return bounds(x, y, min(a.x + a.w, b.x + b.w) - x, min(a.y + a.h, b.y + b.h) - y);
+  }
+
+  bool contains(Bounds rect, Point at) {
+    return at.x >= rect.x && at.y >= rect.y && at.x < rect.x + rect.w && at.y < rect.y + rect.h;
+  }
+
+  uint32_t rgba(uint32_t color, unsigned char alpha) { return (color << 8) | alpha; }
+  uint32_t rgb(uint32_t color) { return rgba(color, 255); }
+}

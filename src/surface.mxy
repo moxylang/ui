@@ -1,0 +1,121 @@
+namespace ui {
+  ref struct SurfacePixels {
+    uint8_t[] storage;
+    const uint8_t *bytes;
+    int width;
+    int height;
+    int stride;
+  }
+
+  ref struct SurfaceStream {
+    uint64_t id;
+    uint64_t revision;
+    SurfacePixels frame;
+  }
+
+  struct NativeSurfacePaint {
+    Bounds rect;
+    Bounds clip;
+    float radius;
+    float opacity;
+    int fit;
+    int grayscale;
+    Corners corner_radii;
+  }
+
+  static uint64_t surface_serial;
+
+  SurfaceStream surface_stream() {
+    return SurfaceStream{ .id = ++surface_serial };
+  }
+
+  void redraw_surface(Window? window) {
+    if (window != null && !window.closed && window.token != 0) mxp_redraw(window.token);
+  }
+
+  bool present_surface(Window? window, SurfaceStream? stream, int width, int height, int stride,
+    uint8_t[] pixels) {
+    if (stream == null || stream.id == 0 || width <= 0 || height <= 0 ||
+        width > 8192 || height > 8192 || stride < width * 4)
+      return false;
+    uint64_t bytes = (uint64_t)(height - 1) * stride + width * 4;
+    if ((uint64_t)pixels.len < bytes) return false;
+    // pin a byte address once at submission, before sharing its backing array
+    uint8_t[] storage = pixels;
+    const uint8_t *data = &storage[0];
+    stream.frame = SurfacePixels{ .storage = storage, .bytes = data,
+      .width = width, .height = height, .stride = stride };
+    stream.revision++;
+    redraw_surface(window);
+    return true;
+  }
+
+  void clear_surface(Window? window, SurfaceStream? stream) {
+    if (stream == null || stream.frame == null) return;
+    stream.frame = null;
+    redraw_surface(window);
+  }
+
+  Result<void> write_surface_png(SurfacePixels frame, string path) {
+#ifdef __wasi__
+    (void)frame;
+    (void)path;
+    return Err("PNG file export is unavailable in browsers.");
+#else
+    if (frame == null) return Err("There is no frame to save.");
+    if (!path.len) return Err("Choose a destination for the PNG.");
+    if (mx_write_surface_png(path, frame.width, frame.height, frame.stride,
+        frame.bytes, frame.storage.len) == 0) return Err("Could not save the PNG.");
+    return Ok();
+#endif
+  }
+
+  static NativeSurfacePaint surface_paint(Canvas canvas, Bounds rect, float radius, ImageFit fit) {
+    return NativeSurfacePaint{ .rect = rect, .clip = canvas.clip,
+      .radius = radius, .opacity = canvas.opacity, .fit = (int)fit };
+  }
+
+  static bool surface_visible(Canvas canvas, Bounds rect) {
+    Bounds visible = intersect(canvas.clip, rect);
+    return canvas.native != null && canvas.opacity > 0 && visible.w > 0 && visible.h > 0;
+  }
+
+  bool paint_surface(Canvas canvas, SurfaceStream? stream, Bounds rect, float radius, ImageFit fit) {
+    if (stream == null || stream.frame == null || !surface_visible(canvas, rect)) return false;
+    NativeSurfacePaint paint = surface_paint(canvas, rect, radius, fit);
+    SurfacePixels frame = stream.frame;
+    return mxp_surface_rgba(canvas.native, stream.id, stream.revision, frame.bytes, frame.storage.len,
+      frame.width, frame.height, frame.stride, &paint) != 0;
+  }
+
+  Element surface(SurfaceStream stream, float height, float radius, ImageFit fit) {
+    Element result = canvas((Canvas target) => {
+      paint_surface(target, stream, target.bounds, radius, fit);
+    });
+    result.style.height = px(height);
+    return result;
+  }
+
+  bool paint_corevideo_surface(Canvas canvas, void *buffer, Bounds rect, float radius, ImageFit fit) {
+    if (buffer == null || !surface_visible(canvas, rect)) return false;
+    NativeSurfacePaint paint = surface_paint(canvas, rect, radius, fit);
+    return mxp_surface_corevideo(canvas.native, buffer, &paint) != 0;
+  }
+
+  Element corevideo_surface(fn() -> void *source, float height, float radius, ImageFit fit) {
+    Element result = canvas((Canvas target) => {
+      if (source != null && surface_visible(target, target.bounds))
+        paint_corevideo_surface(target, source(), target.bounds, radius, fit);
+    });
+    result.style.height = px(height);
+    return result;
+  }
+}
+
+extern int mxp_surface_rgba(void *frame, uint64_t id, uint64_t revision, const uint8_t *pixels,
+  size_t length, int width, int height, int stride, const ui::NativeSurfacePaint *paint);
+extern int mxp_surface_corevideo(void *frame, void *buffer, const ui::NativeSurfacePaint *paint);
+#ifndef __wasi__
+extern int mx_write_surface_png(const char *path, uint32_t width, uint32_t height, size_t stride,
+  const uint8_t *pixels, size_t length);
+#endif

@@ -1,0 +1,119 @@
+namespace ui {
+  static string[] text_paragraphs(string value) {
+    return value.replace("\r\n", "\n").replace("\r", "\n").split("\n");
+  }
+
+  static long wrap_count(string rest, float width, float size, Font font) {
+    long count = mxp_text_break(rest, size, (int)font, width);
+    return count > 0 && count < rest.len ? count : rest.len;
+  }
+
+  static TextDirection base_text_direction(string value) {
+    return mxp_paragraph_direction(value) == 2 ? TextDirection::RightToLeft : TextDirection::LeftToRight;
+  }
+
+  static TextDirection inherit_text_direction(string value, TextDirection base) {
+    return value.is_empty() || base_text_direction(value) == base ? TextDirection::Auto : base;
+  }
+
+  static string[] wrap_paragraph(string value, float width, float size, Font font) {
+    if (value.is_empty()) return [""];
+    void *shape = rich_line([span(value, size, font, 0)], 0);
+    defer mxp_rich_free(shape);
+    long[] breaks = rich_breaks(shape, width);
+    string[] lines = [];
+    if (breaks.len > 0 && breaks[breaks.len - 1] == value.len) {
+      long start = 0;
+      for end in breaks {
+        if (end <= start) continue;
+        lines.push(value.slice(start, end));
+        start = end;
+      }
+      return lines;
+    }
+    string rest = value;
+    while (!rest.is_empty()) {
+      long count = wrap_count(rest, width, size, font);
+      lines.push(rest.slice(0, count));
+      rest = rest.slice(count, rest.len);
+    }
+    return lines;
+  }
+
+  string[] wrap_text(string value, float width, float size, Font font) {
+    string[] lines = [];
+    if (value == null || width <= 0 || size <= 0) return lines;
+    for part in text_paragraphs(value) {
+      for line in wrap_paragraph(part, width, size, font) { lines.push(line); }
+    }
+    return lines;
+  }
+
+  static TextLine[] wrapped_lines(string value, float width, float size, Font font) {
+    TextLine[] lines = [];
+    if (value == null || width <= 0 || size <= 0) return lines;
+    for part in text_paragraphs(value) {
+      TextDirection base = base_text_direction(part);
+      for line in wrap_paragraph(part, width, size, font) {
+        lines.push(TextLine{ .text = line, .direction = inherit_text_direction(line, base) });
+      }
+    }
+    return lines;
+  }
+
+  static float line_height(Element e, string value) {
+    string sample = value.is_empty() ? " " : value;
+    return text_height(sample, e.text_size, e.font);
+  }
+
+  static Size directed_label_metrics(Element e, string value, TextDirection direction, float *baseline) {
+    Size size = directed_rich_metrics([span(value, e.text_size, e.font, e.text_color)], baseline, direction);
+    size.h = max(size.h, e.text_size * 1.26f);
+    return size;
+  }
+
+  static Size wrapped_intrinsic(Element e) {
+    Size size = {0};
+    if (e.text == null || e.text_size <= 0) return size;
+    for i, line in text_paragraphs(e.text) {
+      if (i == 0) e.text_baseline = mxp_text_baseline(line.is_empty() ? " " : line, e.text_size, (int)e.font);
+      size.w = max(size.w, text_width(line, e.text_size, e.font));
+      size.h += line_height(e, line);
+    }
+    return size;
+  }
+
+  static float wrapped_height(Element e, float width) {
+    if (e.text_layout_width == width) return e.text_layout_height;
+    TextLine[] lines = wrapped_lines(e.text, max(1, width), e.text_size, e.font);
+    float height = 0;
+    for i in 0..lines.len {
+      TextLine line = lines[i];
+      line.height = line.direction == TextDirection::Auto ? line_height(e, line.text)
+        : directed_label_metrics(e, line.text, line.direction, null).h;
+      lines[i] = line;
+      height += line.height;
+    }
+    e.text_layout_width = width;
+    e.text_layout_height = height;
+    e.text_lines = lines;
+    return height;
+  }
+
+  Element wrapped_label(string value, float size, Font font, uint32_t color) {
+    Element e = label(value, size, font, color);
+    e.wrap_text = true;
+    return e;
+  }
+
+  Element paragraph(string value, float width, float size, Font font, uint32_t color) {
+    Element e = div();
+    e.style.width = px(width);
+    for line in wrapped_lines(value, width, size, font) {
+      Element text = label(line.text, size, font, color);
+      text.text_direction = line.direction;
+      child(e, text);
+    }
+    return e;
+  }
+}

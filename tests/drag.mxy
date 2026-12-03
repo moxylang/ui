@@ -1,0 +1,40 @@
+#include "ui.mxy"
+using ui;
+
+ref struct Model { string dropped; int clicks; }
+
+void main() {
+  Model model = Model{};
+  Window window = test_window(240, 220, (Window window) => {
+    (void)window;
+    Element source = div();
+    source.id = "source";
+    source.drag_item = "Channel";
+    source.style.height = px(50);
+    source.on_click = () => { model.clicks++; };
+    Element target = div();
+    target.id = "target";
+    target.style.height = px(50);
+    target.drop_types = AcceptItems | AcceptFiles;
+    target.on_drop = (Drop drop) => { model.dropped = drop.value; return true; };
+    return children(div(), [source, target]);
+  })!;
+  Point first = Point{ .x = 25, .y = 25 };
+  Point second = Point{ .x = 25, .y = 75 };
+  test_dispatch(window, Event{ .kind = EventKind::Down, .at = first, .key = 1 });
+  test_dispatch(window, Event{ .kind = EventKind::Move, .at = second, .key = 1 });
+  assert(drop_hovered(window, "target"));
+  test_dispatch(window, Event{ .kind = EventKind::Up, .at = second, .key = 1 });
+  assert(model.dropped == "Channel" && model.clicks == 0);
+  assert(!drop_hovered(window, "target"));
+
+  test_dispatch(window, Event{ .kind = EventKind::Down, .at = first, .key = 1 });
+  test_dispatch(window, Event{ .kind = EventKind::Move, .at = second, .key = 1 });
+  test_dispatch(window, Event{ .kind = EventKind::Key, .key = KeyEscape });
+  test_dispatch(window, Event{ .kind = EventKind::Up, .at = first, .key = 1 });
+  assert(model.clicks == 0);
+
+  assert(!test_drop(window, Drop{ .kind = DropKind::Text, .at = second, .value = "wrong type" }));
+  assert(test_drop(window, Drop{ .kind = DropKind::File, .at = second, .value = "/tmp/sample.png" }));
+  assert(model.dropped == "/tmp/sample.png");
+}

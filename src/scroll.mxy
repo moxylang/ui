@@ -1,0 +1,195 @@
+namespace ui {
+  struct ScrollPositions {
+    map[string, float] legacy;
+    map[string, Point] axes;
+  }
+
+  enum ScrollRequestKind { Idle, Offset, Reveal, Leading, End }
+
+  struct ScrollRequest {
+    ScrollRequestKind kind;
+    Point offset;
+    int index;
+  }
+
+  ref struct ScrollHandle {
+    weak Window window;
+    Point offset;
+    Point maximum;
+    Bounds viewport;
+    Bounds[] items;
+    ScrollRequest request;
+  }
+
+  ScrollHandle scroll_handle() { return ScrollHandle{}; }
+
+  Element scroll_overflow(Element element, ScrollAxes axes) {
+    element.style.overflow = Overflow::Scroll;
+    element.style.scroll_axes = axes;
+    return element;
+  }
+
+  Element track_scroll(Window? window, Element element, ScrollHandle? handle) {
+    if (element != null && element.id != null && element.list == null && !element.fixed_list &&
+        handle != null) {
+      element.style.overflow = Overflow::Scroll;
+      element.scroll_handle = handle;
+      handle.window = window;
+    }
+    return element;
+  }
+
+  Point scroll_offset(ScrollHandle? handle) {
+    return handle != null ? handle.offset : Point{};
+  }
+
+  Point scroll_max_offset(ScrollHandle? handle) {
+    return handle != null ? handle.maximum : Point{};
+  }
+
+  Bounds scroll_bounds(ScrollHandle? handle) {
+    return handle != null ? handle.viewport : Bounds{};
+  }
+
+  int scroll_child_count(ScrollHandle? handle) { return handle != null ? handle.items.len : 0; }
+
+  Result<Bounds> scroll_item_bounds(ScrollHandle handle, int index) {
+    if (index < 0 || index >= scroll_child_count(handle))
+      return Err("Scroll item is outside the layout");
+    return Ok(handle.items[index]);
+  }
+
+  static void request_scroll(ScrollHandle? handle, ScrollRequest request) {
+    if (handle == null) return;
+    handle.request = request;
+    invalidate(handle.window);
+  }
+
+  void scroll_set_offset(ScrollHandle handle, Point offset) {
+    if (isfinite(offset.x) && isfinite(offset.y))
+      request_scroll(handle, ScrollRequest{ .kind = ScrollRequestKind::Offset, .offset = offset });
+  }
+
+  void scroll_to_item(ScrollHandle handle, int index) {
+    if (index >= 0)
+      request_scroll(handle, ScrollRequest{ .kind = ScrollRequestKind::Reveal, .index = index });
+  }
+
+  void scroll_to_item_start(ScrollHandle handle, int index) {
+    if (index >= 0)
+      request_scroll(handle, ScrollRequest{ .kind = ScrollRequestKind::Leading, .index = index });
+  }
+
+  void scroll_to_end(ScrollHandle handle) {
+    request_scroll(handle, ScrollRequest{ .kind = ScrollRequestKind::End });
+  }
+
+  static ScrollAxes scroll_axes(Element e) {
+    return e.list != null || e.fixed_list ? ScrollAxes::Flow : e.style.scroll_axes;
+  }
+
+  static bool scroll_horizontal(Element e) {
+    if (e.list != null || e.fixed_list) return false;
+    ScrollAxes axes = scroll_axes(e);
+    if (axes == ScrollAxes::Horizontal) return true;
+    if (axes == ScrollAxes::Vertical) return false;
+    Axis axis = e.style.axis;
+    if (axis == Axis::Row) return e.style.wrap == FlexWrap::NoWrap;
+    return axis == Axis::Column && e.style.wrap != FlexWrap::NoWrap;
+  }
+
+  static bool scroll_axis_enabled(Element e, bool horizontal) {
+    if (e.style.overflow != Overflow::Scroll) return false;
+    return scroll_axes(e) == ScrollAxes::Both || scroll_horizontal(e) == horizontal;
+  }
+
+  static float scroll_sign(Element e, bool horizontal) {
+    Style s = e.style;
+    if (e.list != null || e.fixed_list || (s.axis != Axis::Row && s.axis != Axis::Column)) return 1;
+    bool main_axis = (s.axis == Axis::Row) == horizontal;
+    bool reverse = main_axis ? s.reverse : s.wrap == FlexWrap::WrapReverse;
+    return reverse ? -1.0f : 1.0f;
+  }
+
+  static Point scroll_translation(Element e, Point position) {
+    return Point{ .x = -position.x * scroll_sign(e, true), .y = -position.y * scroll_sign(e, false) };
+  }
+
+  static Point clamp_scroll(Element e, Point position) {
+    return Point{ .x = clamp(position.x, 0, e.scroll_limits.x),
+      .y = clamp(position.y, 0, e.scroll_limits.y) };
+  }
+
+  static bool scrollable(Element e) {
+    return e.scroll_limits.x > 0 || e.scroll_limits.y > 0;
+  }
+
+  static void apply_scroll_position(Element e, Point position) {
+    e.scroll_position = clamp_scroll(e, position);
+    bool horizontal = scroll_horizontal(e);
+    e.scroll_max = horizontal ? e.scroll_limits.x : e.scroll_limits.y;
+    e.scroll = horizontal ? e.scroll_position.x : e.scroll_position.y;
+  }
+
+  static Point stored_scroll(ScrollPositions positions, Element e, Point fallback) {
+    bool horizontal = scroll_horizontal(e);
+    float offset = positions.legacy.get_or(e.id, horizontal ? fallback.x : fallback.y);
+    if (horizontal) fallback.x = offset;
+    else fallback.y = offset;
+    return scroll_axes(e) == ScrollAxes::Flow ? fallback : positions.axes.get_or(e.id, fallback);
+  }
+
+  static void save_scroll(Window window, Element e, Point position) {
+    window.scrolls[e.id] = scroll_horizontal(e) ? position.x : position.y;
+    if (scroll_axes(e) != ScrollAxes::Flow) window.scroll_positions[e.id] = position;
+  }
+
+  static float scroll_axis_reveal(float low, float high) {
+    return low < 0 ? low : max(0, high);
+  }
+
+  static float scroll_item_axis(float offset, float sign, float start, float size,
+    float origin, float extent, bool leading) {
+    float low = start - offset * sign - origin;
+    float high = low + size - extent;
+    if (leading || size > extent) return offset + (sign < 0 ? -high : low);
+    return offset + scroll_axis_reveal(low, high) * sign;
+  }
+
+  static Point scroll_item_offset(Element e, Bounds view, Bounds item, bool leading) {
+    return Point{
+      .x = scroll_item_axis(e.scroll_position.x, scroll_sign(e, true), item.x, item.w, view.x, view.w, leading),
+      .y = scroll_item_axis(e.scroll_position.y, scroll_sign(e, false), item.y, item.h, view.y, view.h, leading),
+    };
+  }
+
+  static void commit_scroll_handle(Element element, Bounds viewport, Bounds[] items) {
+    ScrollHandle? handle = element.scroll_handle;
+    if (handle == null) return;
+    handle.viewport = viewport;
+    handle.items = items;
+    ScrollRequest request = handle.request;
+    bool applied = false;
+    if (request.kind == ScrollRequestKind::Offset && items.len > 0) {
+      apply_scroll_position(element, scroll_translation(element, request.offset));
+      applied = true;
+    } else if (request.kind == ScrollRequestKind::End && items.len > 0) {
+      apply_scroll_position(element, element.scroll_limits);
+      applied = true;
+    } else if ((request.kind == ScrollRequestKind::Reveal ||
+        request.kind == ScrollRequestKind::Leading) &&
+        request.index >= 0 && request.index < items.len) {
+      Point offset = scroll_item_offset(element, viewport, items[request.index],
+        request.kind == ScrollRequestKind::Leading);
+      apply_scroll_position(element, offset);
+      applied = true;
+    }
+    if (applied) {
+      handle.request = ScrollRequest{};
+      Window? window = handle.window;
+      if (window != null && !window.closed) save_scroll(window, element, element.scroll_position);
+    }
+    handle.offset = scroll_translation(element, element.scroll_position);
+    handle.maximum = element.scroll_limits;
+  }
+}

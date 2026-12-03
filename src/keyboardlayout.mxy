@@ -1,0 +1,49 @@
+namespace ui {
+  struct KeyboardLayout {
+    string id;
+    string name;
+  }
+
+  KeyboardLayout keyboard_layout(App? app) {
+    return app != null ? app.keyboard_layout : KeyboardLayout{};
+  }
+
+  Signal? keyboard_layout_changes(App? app) {
+    if (app == null || app.stopping) return null;
+    if (app.keyboard_layout_signal == null) {
+      app.reported_keyboard_layout = app.keyboard_layout;
+      app.keyboard_layout_signal = signal();
+    }
+    return app.keyboard_layout_signal;
+  }
+
+  static bool same_keyboard_layout(KeyboardLayout a, KeyboardLayout b) {
+    return a.id == b.id && a.name == b.name;
+  }
+
+  static void update_keyboard_layout(App app, KeyboardLayout layout) {
+    if (same_keyboard_layout(app.keyboard_layout, layout)) return;
+    app.keyboard_layout = layout;
+    refresh_key_equivalents(app);
+    if (app.keyboard_layout_signal == null || app.keyboard_layout_task != 0) return;
+    app.keyboard_layout_task = after(0, () => {
+      app.keyboard_layout_task = 0;
+      if (same_keyboard_layout(app.reported_keyboard_layout, app.keyboard_layout)) return;
+      app.reported_keyboard_layout = app.keyboard_layout;
+      emit(app.keyboard_layout_signal);
+    });
+  }
+
+  static void native_keyboard_layout(const char *id, const char *name) {
+    App? app = running;
+    if (app == null || app.stopping || app.quit_requested) return;
+    update_keyboard_layout(app, KeyboardLayout{ .id = string(id), .name = string(name) });
+  }
+
+  bool test_set_keyboard_layout(App? app, KeyboardLayout layout) {
+    if (app == null || app != running || app.headless == null || app.stopping || app.quit_requested)
+      return false;
+    update_keyboard_layout(app, layout);
+    return true;
+  }
+}

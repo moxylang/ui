@@ -1,0 +1,251 @@
+namespace ui {
+  struct GridSizingCache {
+    Size area;
+    Size minima;
+    Size maxima;
+    Size minimums;
+    GridRange span;
+    int next;
+    bool estimated;
+  }
+
+  struct GridSizingJob {
+    NativeLayoutItem *nodes;
+    size_t count;
+    NativeLayoutConfig *config;
+    LayoutMeasure *context;
+    float *baselines;
+    float *row_maxima;
+    int *baseline_groups;
+    GridSizingCache *items;
+    int *batches;
+  }
+
+  static bool grid_intrinsic_breadth(GridLength sizing) {
+    return sizing.unit == GridUnit::Auto || sizing.unit >= GridUnit::MinContent;
+  }
+
+  static bool grid_track_intrinsic(GridTrack style) {
+    return grid_intrinsic_breadth(style.min) || grid_intrinsic_breadth(style.max);
+  }
+
+  static bool grid_track_needs_content(GridTrack style, float basis) {
+    return grid_track_intrinsic(style) ||
+      (isnan(basis) && (style.min.unit == GridUnit::Percent || style.max.unit == GridUnit::Percent));
+  }
+
+  static bool grid_crosses_intrinsic(GridSizingAxis *axis, GridRange span) {
+    for (int i = span.start; i < span.end; i++) {
+      if (grid_track_intrinsic(axis->tracks[i].style)) return true;
+    }
+    return false;
+  }
+
+  static bool grid_crosses_fraction(GridSizingAxis *axis, GridRange span) {
+    for (int i = span.start; i < span.end; i++) {
+      if (axis->tracks[i].style.max.unit == GridUnit::Fraction) return true;
+    }
+    return false;
+  }
+
+  static bool grid_size_baseline_item(GridSizingAxis *rows, NativeLayoutItem *node, int align) {
+    if (node->absolute || !grid_baseline_aligned(*node, align) ||
+        grid_auto_margin_value(node->margin.top) || grid_auto_margin_value(node->margin.bottom)) return false;
+    if (node->height.unit != Unit::Percent) return true;
+    GridRange span = grid_track_span(rows, node->row);
+    for (int i = span.start; i < span.end; i++) {
+      GridTrack style = rows->tracks[i].style;
+      if (grid_track_intrinsic(style) || style.max.unit == GridUnit::Fraction) return false;
+    }
+    return true;
+  }
+
+  static void grid_probe_baselines(GridSizingJob *job, GridSizingAxis *rows, Size basis) {
+    int row_count = (rows->length - 1) / 2;
+    for (int i = 0; i < row_count; i++) { job->row_maxima[i] = -INFINITY; }
+    for i in 0..job->count {
+      NativeLayoutItem *node = &job->nodes[i];
+      if (!grid_size_baseline_item(rows, node, job->config->align)) continue;
+      int row = grid_track_span(rows, node->row).start / 2;
+      if (job->baseline_groups[row] <= 1) continue;
+      Size unknown = Size{NAN, NAN};
+      GridLeafMeasure leaf = grid_measure_leaf(job->context, (uint32_t)i, node, basis, unknown, unknown, -2, true);
+      float y = 0;
+      if (!measure_layout_baseline(job->context, (uint32_t)i, leaf.size.w, leaf.size.h, &y)) y = leaf.size.h;
+      if (node->overflow == (int)Overflow::Scroll) y = clamp(y, 0, leaf.size.h);
+      y += block_or(block_margin(node->margin.top, basis.w), 0);
+      job->baselines[i] = y;
+      job->row_maxima[row] = fmaxf(job->row_maxima[row], y);
+    }
+  }
+
+  static float grid_baseline_shim(GridSizingJob *job, GridContributions *pass, NativeLayoutItem *node, int index) {
+    if (isnan(job->baselines[index])) return 0;
+    GridSizingAxis *rows = pass->horizontal ? pass->other : pass->axis;
+    return job->row_maxima[grid_track_span(rows, node->row).start / 2] - job->baselines[index];
+  }
+
+  static Size grid_cached_area(GridSizingJob *job, GridContributions *pass, NativeLayoutItem *node, uint32_t index) {
+    GridSizingCache *item = &job->items[index];
+    if (!item->estimated) {
+      item->area = grid_estimate_area(pass, node);
+      item->estimated = true;
+    }
+    return item->area;
+  }
+
+  static void grid_clear_estimates(GridSizingJob *job) {
+    for i in 0..job->count { job->items[i].estimated = false; }
+  }
+
+  static void grid_clear_contributions(GridSizingJob *job, bool horizontal) {
+    for i in 0..job->count {
+      GridSizingCache *item = &job->items[i];
+      if (horizontal) item->minima.w = item->maxima.w = item->minimums.w = NAN;
+      else item->minima.h = item->maxima.h = item->minimums.h = NAN;
+    }
+  }
+
+  static float *grid_cache_dimension(Size *size, bool horizontal) { return horizontal ? &size->w : &size->h; }
+
+  static float grid_content_contribution(GridContributions *pass, GridSizingCache *item,
+    NativeLayoutItem *node, uint32_t index, Size margin, bool maximum) {
+    float *cached = grid_cache_dimension(maximum ? &item->maxima : &item->minima, pass->horizontal);
+    if (isnan(*cached))
+      *cached = grid_intrinsic_size(pass, node, index, item->area, margin, maximum ? -1 : -2);
+    return *cached;
+  }
+
+  static float grid_span_limit(GridSizedTrack *tracks, GridRange span, float basis, bool fit) {
+    float limit = 0;
+    for (int i = span.start; i < span.end; i++) {
+      float size = grid_track_size(tracks[i].style.max, basis);
+      if (isnan(size)) {
+        if (!fit || !isfinite(tracks[i].cap)) return INFINITY;
+        size = tracks[i].cap;
+      }
+      limit += size;
+    }
+    return limit;
+  }
+
+  static float grid_measure_minimum(GridContributions *pass, GridSizingCache *item,
+    NativeLayoutItem *node, uint32_t index, Size margin, bool fractional) {
+    Size area = item->area;
+    BlockSizing style = block_sizing(node, area, true);
+    float preferred = grid_basis(style.preferred, pass->horizontal);
+    if (!isnan(preferred)) {
+      float minimum = grid_basis(node->min, pass->horizontal);
+      float maximum = grid_basis(node->max, pass->horizontal);
+      return block_clamp(preferred, minimum >= 0 ? minimum : NAN, maximum > 0 ? maximum : NAN);
+    }
+    float minimum = grid_basis(style.minimum, pass->horizontal);
+    if (!isnan(minimum)) return minimum;
+    if (node->overflow == (int)Overflow::Scroll) return 0;
+    if (fractional && item->span.end - item->span.start > 1) return 0;
+    float basis = grid_basis(pass->basis, pass->horizontal);
+    GridSizedTrack *tracks = pass->axis->tracks;
+    for (int i = item->span.start; i < item->span.end; i++) {
+      GridUnit unit = tracks[i].style.min.unit;
+      if (unit != GridUnit::Auto && (unit != GridUnit::Percent || !isnan(basis))) continue;
+      float min_content = grid_content_contribution(pass, item, node, index, margin, false);
+      return fminf(min_content, grid_span_limit(tracks, item->span, basis, false));
+    }
+    return 0;
+  }
+
+  static float grid_minimum_contribution(GridContributions *pass, GridSizingCache *item,
+    NativeLayoutItem *node, uint32_t index, Size margin, bool fractional) {
+    float *cached = grid_cache_dimension(&item->minimums, pass->horizontal);
+    if (isnan(*cached)) *cached = grid_measure_minimum(pass, item, node, index, margin, fractional);
+    return *cached;
+  }
+
+  static void grid_single_contribution(GridSizingJob *job, GridContributions *pass, uint32_t index,
+    NativeLayoutItem *node, GridSizedTrack *track) {
+    GridUnit min = track->style.min.unit, max = track->style.max.unit;
+    float basis = grid_basis(pass->basis, pass->horizontal);
+    Size area = grid_cached_area(job, pass, node, index);
+    float shim = grid_baseline_shim(job, pass, node, (int)index);
+    Size margin = grid_measure_margins(node, area, shim);
+    float margin_sum = grid_basis(margin, pass->horizontal);
+    bool min_auto = min == GridUnit::Auto || (min == GridUnit::Percent && isnan(basis));
+    bool max_auto = max == GridUnit::Auto || (max == GridUnit::Percent && isnan(basis));
+    bool fit = max == GridUnit::FitPixels || max == GridUnit::FitPercent;
+    GridSizingCache *item = &job->items[index];
+    float min_content = grid_content_contribution(pass, item, node, index, margin, false);
+    float max_content = NAN;
+    if (min == GridUnit::MaxContent || max == GridUnit::MaxContent || max_auto || fit)
+      max_content = grid_content_contribution(pass, item, node, index, margin, true);
+
+    float grow = 0;
+    if (min == GridUnit::MinContent) grow = min_content + margin_sum;
+    else if (min == GridUnit::MaxContent) grow = max_content + margin_sum;
+    else if (min_auto) {
+      grow = grid_minimum_contribution(pass, item, node, index, margin, false) + margin_sum;
+      if (pass->axis->available < 0 && node->overflow != (int)Overflow::Scroll) {
+        float cap = fminf(track->cap, block_or(grid_track_size(track->style.max, basis), INFINITY));
+        grow = fmaxf(grow, fminf(min_content + margin_sum, cap));
+      }
+    }
+    track->base = fmaxf(track->base, grow);
+
+    float limit = 0;
+    if (fit) {
+      limit = fminf(max_content + margin_sum, track->cap);
+      if (node->overflow != (int)Overflow::Scroll) limit = fmaxf(limit, min_content + margin_sum);
+    } else if (max_auto || max == GridUnit::MaxContent) limit = max_content + margin_sum;
+    else if (max == GridUnit::MinContent) limit = min_content + margin_sum;
+    track->planned = fmaxf(track->planned, limit);
+  }
+
+  static float grid_indefinite_fraction(GridSizingJob *job, GridContributions *pass) {
+    GridSizingAxis *axis = pass->axis;
+    float result = 0;
+    for (int i = 1; i < axis->length; i += 2) {
+      GridSizedTrack track = axis->tracks[i];
+      if (track.style.max.unit == GridUnit::Fraction)
+        result = fmaxf(result, track.base / fmaxf(1, flex_nonnegative(track.style.max.value)));
+    }
+    for i in 0..job->count {
+      NativeLayoutItem *node = &job->nodes[i];
+      if (node->absolute) continue;
+      GridRange span = grid_track_span(axis, pass->horizontal ? node->column : node->row);
+      if (!grid_crosses_fraction(axis, span)) continue;
+      Size area = grid_cached_area(job, pass, node, (uint32_t)i);
+      Size margin = grid_measure_margins(node, area, grid_baseline_shim(job, pass, node, (int)i));
+      float natural = grid_content_contribution(pass, &job->items[i], node, (uint32_t)i, margin, true) +
+        grid_basis(margin, pass->horizontal);
+      result = fmaxf(result, grid_fraction(&axis->tracks[span.start], span.end - span.start, natural));
+    }
+    return result;
+  }
+
+  static GridContributions grid_contribution_pass(GridSizingJob *job, GridSizingAxis *axis,
+    GridSizingAxis *other, Size basis, bool horizontal, bool use_base) {
+    return GridContributions{axis, other, job->config, job->context, basis, other->alignment_gutter, horizontal, use_base};
+  }
+
+  static bool grid_contributions_changed(GridSizingJob *job, GridSizingAxis *axis, GridSizingAxis *other,
+    Size basis, bool horizontal) {
+    GridContributions pass = grid_contribution_pass(job, axis, other, basis, horizontal, true);
+    bool changed = false;
+    for i in 0..job->count {
+      NativeLayoutItem *node = &job->nodes[i];
+      if (node->absolute) continue;
+      GridRange span = grid_track_span(axis, horizontal ? node->column : node->row);
+      if (!grid_crosses_intrinsic(axis, span)) continue;
+      Size area = grid_estimate_area(&pass, node);
+      Size margin = grid_measure_margins(node, area, grid_baseline_shim(job, &pass, node, (int)i));
+      float new_min = grid_intrinsic_size(&pass, node, (uint32_t)i, area, margin, -2);
+      GridSizingCache *item = &job->items[i];
+      changed |= new_min != grid_basis(item->minima, horizontal);
+      item->area = area;
+      item->estimated = true;
+      *grid_cache_dimension(&item->minima, horizontal) = new_min;
+      *grid_cache_dimension(&item->maxima, horizontal) = NAN;
+      *grid_cache_dimension(&item->minimums, horizontal) = NAN;
+    }
+    return changed;
+  }
+}

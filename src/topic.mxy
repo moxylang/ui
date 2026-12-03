@@ -1,0 +1,49 @@
+namespace ui {
+  ref struct EntityTopic {
+    weak Entity owner;
+    EntityLink[] listeners;
+  }
+
+  ref struct EntityDelivery {
+    WeakEntity? owner;
+    EntityLink[] listeners;
+    bool open;
+  }
+
+  EntityTopic? entity_topic(Entity? owner) {
+    if (owner == null || owner.app == null) return null;
+    return EntityTopic{ .owner = owner };
+  }
+
+  EntitySubscription? subscribe_entity(EntityTopic? topic, fn(Entity) receive) {
+    if (topic == null) return null;
+    Entity? owner = topic.owner;
+    if (owner == null || owner.app == null) return null;
+    return listen_entity(&topic.listeners, receive);
+  }
+
+  // a typed adapter installs its value while deliver is in scope
+  void emit_entity(EntityTopic? topic, fn(fn()) with_payload) {
+    if (topic == null || with_payload == null) return;
+    Entity? source = topic.owner;
+    if (source == null) return;
+    App? app = source.app;
+    if (app == null) return;
+    prune_entity_links(&topic.listeners);
+    if (topic.listeners.len == 0) return;
+    WeakEntity? owner = weak_entity(source);
+    EntityLink[] listeners = topic.listeners;
+    queue_entity_effect(app, () => {
+      if (upgrade_entity(owner) == null) return;
+      EntityDelivery delivery = EntityDelivery{ .owner = owner, .listeners = listeners, .open = true };
+      with_payload(() => {
+        if (!delivery.open) return;
+        delivery.open = false;
+        Entity? current = upgrade_entity(delivery.owner);
+        if (current != null) deliver_entity(current, delivery.listeners);
+      });
+      delivery.open = false;
+      delivery.listeners = null;
+    });
+  }
+}

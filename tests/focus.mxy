@@ -1,0 +1,107 @@
+#include "ui.mxy"
+using ui;
+
+static Element stop_at(Window window, string id, int index) {
+  return tab_index(button(window, id, id, ControlTheme{}, () => {}), index);
+}
+
+static void traversal() {
+  Window window = test_window(350, 300, (Window window) => {
+    Element group = tab_group(div());
+    group.id = "anchor";
+    tab_stop(tab_index(group, 10), false);
+    Element nested = tab_group(tab_stop(tab_index(div(), 22), false));
+    child(nested, stop_at(window, "nested", -20));
+    children(group, [stop_at(window, "third", 20), nested,
+      stop_at(window, "first", 10), stop_at(window, "second", 10)]);
+    Element hidden = stop_at(window, "hidden", -100);
+    hidden.style.opacity = 0;
+    Element disabled = stop_at(window, "disabled", -101);
+    disabled.disabled = true;
+    Element ordinary = button(window, "ordinary", "Ordinary", ControlTheme{}, () => {});
+    return children(div(), [stop_at(window, "after", 11), group, ordinary,
+      disabled, hidden, stop_at(window, "early", -3)]);
+  })!;
+
+  focus_prev(window);
+  assert(focused(window, "after"));
+  for id in ["early", "ordinary", "first", "second", "third", "nested", "after"] {
+    assert(test_dispatch(window, Event{ .kind = EventKind::Key, .key = KeyTab }));
+    assert(focused(window, id));
+  }
+  assert(test_dispatch(window, Event{ .kind = EventKind::Key, .key = KeyTab, .modifiers = Shift }));
+  assert(focused(window, "nested"));
+  focus(window, "anchor");
+  assert(focused(window, "anchor"));
+  focus_next(window);
+  assert(focused(window, "first"));
+  focus_prev(window);
+  assert(focused(window, "ordinary"));
+  close_window(window);
+}
+
+ref struct Change {
+  bool shown;
+  bool redirect;
+  bool retry;
+  int entries;
+  int exits;
+  int redirected;
+  TextInput text;
+}
+
+static void mount_and_remove() {
+  Change state = Change{ .text = text_input("") };
+  Window window = test_window(280, 140, (Window window) => {
+    if (state.retry) focus(window, "entry");
+    Element origin = stop_at(window, "origin", 0);
+    if (!state.shown) return child(div(), origin);
+    Element entry = text_field(window, "entry", state.text, "Value", ControlTheme{});
+    fn(Event) -> bool original = entry.on_event;
+    entry.on_event = (Event event) => {
+      if (event.kind == EventKind::Focus) {
+        state.entries++;
+        if (state.redirect) focus(window, "redirect");
+      }
+      if (event.kind == EventKind::Blur) state.exits++;
+      return original(event);
+    };
+    Element redirect = stop_at(window, "redirect", 0);
+    redirect.on_event = (Event event) => {
+      if (event.kind == EventKind::Focus) state.redirected++;
+      return false;
+    };
+    return children(div(), [origin, entry, redirect]);
+  })!;
+  focus(window, "origin");
+  focus(window, "entry");
+  state.retry = true;
+  test_refresh(window);
+  assert(focused(window, "origin") && state.entries == 0 && !window.dirty);
+  state.retry = false;
+  state.shown = true;
+  invalidate(window);
+  test_refresh(window);
+  assert(focused(window, "entry") && state.entries == 1);
+  assert(test_dispatch(window, Event{ .kind = EventKind::Mark, .text = "日" }));
+  state.shown = false;
+  invalidate(window);
+  test_refresh(window);
+  assert(window.focused == null && state.exits == 1 && state.text.marked == null);
+
+  focus(window, "entry");
+  focus(window, "origin");
+  state.shown = true;
+  state.redirect = true;
+  invalidate(window);
+  test_refresh(window);
+  assert(focused(window, "origin") && state.entries == 1);
+  focus(window, "entry");
+  assert(focused(window, "redirect") && state.entries == 2 && state.exits == 2 && state.redirected == 1);
+  close_window(window);
+}
+
+void main() {
+  traversal();
+  mount_and_remove();
+}

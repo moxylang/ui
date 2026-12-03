@@ -1,0 +1,250 @@
+#include <string.h>
+
+namespace ui {
+  TextSpan span(string text, float size, Font font, uint32_t color) {
+    return TextSpan{ .text = text, .size = size, .font = font, .color = color };
+  }
+
+  TextSpan formatted_span(string text, TextFormat format) {
+    float size = format.size > 0 && format.size <= 8192 ? format.size : 14;
+    return TextSpan{
+      .text = text, .size = size, .font = format.font, .face = format.face, .color = format.color,
+      .background = format.background, .effects = format.effects, .underline = format.underline,
+      .strikethrough = format.strikethrough,
+    };
+  }
+
+  static void *rich_directed_line(TextSpan[] spans, uint32_t fallback, TextDirection direction) {
+    void *line = mxp_rich_new();
+    if (line != null) {
+      if (direction != TextDirection::Auto) mxp_rich_direction(line, (int)direction);
+      for part in spans {
+        uint32_t color = part.color ? part.color : fallback;
+        FontFace face = part.face;
+        mxp_rich_add(line, part.text, part.size, (int)part.font, color, part.effects, face.family,
+          face.weight, (int)face.slant, face.fallbacks, face.features);
+      }
+    }
+    return line;
+  }
+
+  static void *rich_line(TextSpan[] spans, uint32_t fallback) {
+    return rich_directed_line(spans, fallback, TextDirection::Auto);
+  }
+
+  static void add_wrap_break(void *context, long end) {
+    long[] *breaks = (long[] *)context;
+    (*breaks).push(end);
+  }
+
+  static long[] rich_breaks(void *line, float width) {
+    long[] breaks = [];
+    if (line != null) mxp_rich_wrap(line, width, add_wrap_break, &breaks);
+    return breaks;
+  }
+
+  static float underline_thickness(TextSpan part) {
+    return decoration_thickness(part.underline.thickness, max(1, part.size / 16));
+  }
+
+  static float underline_offset(TextSpan part) { return max(1, part.size * 0.08f); }
+
+  static float rich_line_height(TextSpan[] spans, float baseline, float height) {
+    for part in spans {
+      if (!part.text.len || !(part.size > 0 && part.size <= 8192) || !(part.effects & Underline))
+        continue;
+      float band = underline_thickness(part) * (part.underline.wavy ? 3 : 1);
+      float bottom = baseline + underline_offset(part) + band;
+      if (isfinite(bottom)) height = max(height, ceilf(bottom));
+    }
+    return height;
+  }
+
+  static Size directed_rich_metrics(TextSpan[] spans, float *baseline, TextDirection direction) {
+    void *line = rich_directed_line(spans, 0, direction);
+    if (line == null) return Size{0};
+    defer mxp_rich_free(line);
+    Size size = {0};
+    float ascent = 0;
+    mxp_rich_size(line, &size.w, &size.h, &ascent);
+    if (baseline != null) *baseline = ascent;
+    size.h = rich_line_height(spans, ascent, size.h);
+    return size;
+  }
+
+  static Size rich_metrics(TextSpan[] spans, float *baseline) {
+    return directed_rich_metrics(spans, baseline, TextDirection::Auto);
+  }
+
+  Size rich_size(TextSpan[] spans) { return rich_metrics(spans, null); }
+
+  struct NativeGlyph {
+    long start;
+    long end;
+    uint32_t id;
+    int rtl;
+    float x;
+    float y;
+    float advance;
+    float size;
+    float left;
+    float top;
+    float width;
+    float height;
+  }
+
+  static void add_shaped_glyph(void *context, const void *raw, const char *family) {
+    ShapedGlyph[] *glyphs = (ShapedGlyph[] *)context;
+    NativeGlyph info = {0};
+    memcpy(&info, raw, sizeof(info));
+    (*glyphs).push(ShapedGlyph{
+      .start = info.start, .end = info.end, .id = info.id, .rtl = info.rtl != 0,
+      .origin = Point{ .x = info.x, .y = info.y }, .advance = info.advance, .size = info.size,
+      .ink = bounds(info.left, info.top, info.width, info.height),
+      .family = family != null ? string(family) : null,
+    });
+  }
+
+  GlyphLine shape_line(TextSpan[] spans) {
+    GlyphLine result = { .glyphs = [] };
+    void *line = rich_line(spans, 0);
+    if (line == null) return result;
+    defer mxp_rich_free(line);
+    Size size = {0};
+    float baseline = 0;
+    mxp_rich_size(line, &size.w, &size.h, &baseline);
+    mxp_rich_glyphs(line, add_shaped_glyph, &result.glyphs);
+    result.size = size;
+    result.baseline = baseline;
+    return result;
+  }
+
+  enum RichRangeKind { Fill, Straight, Wave }
+
+  struct RichRangePaint {
+    Canvas frame;
+    float x;
+    float y;
+    float height;
+    uint32_t color;
+    RichRangeKind kind;
+  }
+
+  static void paint_rich_interval(void *context, float left, float right) {
+    RichRangePaint *paint = (RichRangePaint *)context;
+    if (left >= right) return;
+    if (paint->kind == RichRangeKind::Fill) {
+      paint_quad(paint->frame, bounds(paint->x + left, paint->y, right - left, paint->height),
+        Paint{ .fill = paint->color });
+    } else {
+      paint_decoration(paint->frame, Point{ .x = paint->x + left, .y = paint->y }, right - left,
+        paint->color, paint->height, paint->kind == RichRangeKind::Wave);
+    }
+  }
+
+  static void paint_rich_range(void *line, long start, long end, RichRangePaint paint) {
+    if (end > start) mxp_rich_ranges(line, start, end, paint_rich_interval, &paint);
+  }
+
+  struct RichDecoration {
+    long start;
+    long end;
+    RichRangePaint paint;
+  }
+
+  static void flush_rich_decoration(void *line, RichDecoration *range) {
+    paint_rich_range(line, range->start, range->end, range->paint);
+    range->start = range->end;
+  }
+
+  static void extend_rich_decoration(void *line, RichDecoration *range, long start, long end,
+    RichRangePaint paint) {
+    RichRangePaint previous = range->paint;
+    if (range->end == start && range->start < range->end && previous.kind == paint.kind &&
+        previous.y == paint.y && previous.height == paint.height && previous.color == paint.color) {
+      range->end = end;
+      return;
+    }
+    flush_rich_decoration(line, range);
+    *range = RichDecoration{ .start = start, .end = end, .paint = paint };
+  }
+
+  static void paint_rich_styles(Canvas frame, void *line, TextSpan[] spans, float x, float y,
+    float height, float baseline, uint32_t fallback, bool background) {
+    long start = 0;
+    RichDecoration underline = {0}, strike = {0};
+    for part in spans {
+      if (!part.text.len || !(part.size > 0 && part.size <= 8192)) continue;
+      long end = start + part.text.len;
+      RichRangePaint paint = { .frame = frame, .x = x };
+      if (background) {
+        if (part.background) {
+          paint.y = y;
+          paint.height = height;
+          paint.color = part.background;
+          paint_rich_range(line, start, end, paint);
+        }
+      } else {
+        uint32_t color = part.color ? part.color : fallback;
+        if (part.effects & Underline) {
+          paint.y = y + baseline + underline_offset(part);
+          paint.height = underline_thickness(part);
+          paint.color = part.underline.color ? part.underline.color : color;
+          paint.kind = part.underline.wavy ? RichRangeKind::Wave : RichRangeKind::Straight;
+          extend_rich_decoration(line, &underline, start, end, paint);
+        } else flush_rich_decoration(line, &underline);
+        if (part.effects & Strike) {
+          float default_thickness = max(1, part.size / 16);
+          paint.height = decoration_thickness(part.strikethrough.thickness, default_thickness);
+          paint.y = y + baseline - part.size * 0.29f + (default_thickness - paint.height) * 0.5f;
+          paint.color = part.strikethrough.color ? part.strikethrough.color : color;
+          paint.kind = RichRangeKind::Straight;
+          extend_rich_decoration(line, &strike, start, end, paint);
+        } else flush_rich_decoration(line, &strike);
+      }
+      start = end;
+    }
+    flush_rich_decoration(line, &underline);
+    flush_rich_decoration(line, &strike);
+  }
+
+  static void paint_shaped(Canvas frame, void *line, float x, float y) {
+    Bounds clip = frame.clip;
+    mxp_rich_paint(line, frame.native, x, y, clip.x, clip.y, clip.w, clip.h, frame.opacity);
+  }
+
+  static void paint_directed_text(Canvas frame, string value, float x, float y, float size,
+    Font font, uint32_t color, TextDirection direction) {
+    if (direction == TextDirection::Auto) {
+      paint_text(frame, value, x, y, size, font, color);
+      return;
+    }
+    if (frame.native == null || value.is_empty() || (color & 255) == 0) return;
+    void *line = rich_directed_line([span(value, size, font, color)], color, direction);
+    if (line == null) return;
+    defer mxp_rich_free(line);
+    paint_shaped(frame, line, x, y);
+  }
+
+  void paint_rich(Canvas frame, TextSpan[] spans, float x, float y) {
+    if (frame.native == null || frame.opacity <= 0 || spans.is_empty()) return;
+    void *line = rich_line(spans, 0);
+    if (line == null) return;
+    defer mxp_rich_free(line);
+    float width = 0, height = 0, baseline = 0;
+    mxp_rich_size(line, &width, &height, &baseline);
+    height = rich_line_height(spans, baseline, height);
+    paint_rich_styles(frame, line, spans, x, y, height, baseline, 0, true);
+    paint_shaped(frame, line, x, y);
+    paint_rich_styles(frame, line, spans, x, y, height, baseline, 0, false);
+  }
+
+  Element rich_label(TextSpan[] spans) {
+    Element element = div();
+    element.spans = spans;
+    string[] parts = [];
+    for part in spans { if (part.text != null) parts.push(part.text); }
+    element.access = Accessibility{ .role = Role::Label, .label = parts.join("") };
+    return element;
+  }
+}

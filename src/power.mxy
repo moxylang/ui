@@ -1,0 +1,53 @@
+namespace ui {
+  enum PowerMode { PowerUnknown, PowerLow, PowerBalanced, PowerHigh }
+
+  PowerMode power_mode(App? app) { return app != null ? app.power : PowerMode::PowerUnknown; }
+
+  Signal? power_mode_changes(App? app) {
+    if (app == null || app.stopping) return null;
+    if (app.power_signal == null) {
+      app.reported_power = app.power;
+      app.power_signal = signal();
+    }
+    return app.power_signal;
+  }
+
+  static bool valid_power_mode(int mode) {
+    return mode >= (int)PowerMode::PowerUnknown && mode <= (int)PowerMode::PowerHigh;
+  }
+
+  static PowerMode native_power_mode() {
+    int mode = mxp_power_mode();
+    return valid_power_mode(mode) ? (PowerMode)mode : PowerMode::PowerUnknown;
+  }
+
+  static void update_power_mode(App app, PowerMode mode) {
+    if (app.power == mode) return;
+    app.power = mode;
+    if (app.power_signal == null || app.power_task != 0) return;
+    app.power_task = after(0, () => {
+      app.power_task = 0;
+      if (app.reported_power == app.power) return;
+      app.reported_power = app.power;
+      emit(app.power_signal);
+    });
+  }
+
+  static void read_power_mode() {
+    App? app = running;
+    if (app != null && !app.stopping && !app.quit_requested)
+      update_power_mode(app, native_power_mode());
+  }
+
+  static void start_power(App app) {
+    mxp_watch_power(read_power_mode);
+    app.power = native_power_mode();
+  }
+
+  bool test_set_power_mode(App? app, PowerMode mode) {
+    if (app == null || app != running || app.headless == null || app.stopping || app.quit_requested ||
+        !valid_power_mode((int)mode)) return false;
+    update_power_mode(app, mode);
+    return true;
+  }
+}

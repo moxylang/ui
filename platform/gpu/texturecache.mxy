@@ -1,0 +1,166 @@
+struct MxTextureKey {
+  const char *name;
+  size_t length;
+  uint64_t source;
+  uint32_t kind;
+  uint32_t width;
+  uint32_t height;
+  uint32_t mode;
+  uint32_t viewport[2];
+}
+
+struct MxCachedTexture {
+  MxTextureKey key;
+  const void *value;
+  uint64_t hash;
+  uint64_t cost;
+  MxCachedTexture *same_hash;
+  MxCachedTexture *older;
+  MxCachedTexture *newer;
+}
+
+struct MxTextureCache {
+  map[uint64_t, MxCachedTexture *] buckets;
+  MxCachedTexture *oldest;
+  MxCachedTexture *newest;
+  size_t count;
+  uint64_t cost;
+  void (*release)(const void *);
+}
+
+static uint64_t mx_texture_hash(const MxTextureKey *key) {
+  const uint64_t mix = 1099511628211ull;
+  uint64_t hash = (key->source ^ key->kind) * mix;
+  hash = (hash ^ key->mode) * mix;
+  hash = (hash ^ ((uint64_t)key->width << 32 | key->height)) * mix;
+  hash = (hash ^ ((uint64_t)key->viewport[0] << 32 | key->viewport[1])) * mix;
+  for i in 0..key->length {
+    hash = (hash ^ (unsigned char)key->name[i]) * mix;
+  }
+  return hash;
+}
+
+static MxCachedTexture *mx_texture_find(MxTextureCache *cache, const MxTextureKey *key, uint64_t hash) {
+  for (MxCachedTexture *entry = cache->buckets.get_or(hash, null); entry; entry = entry->same_hash) {
+    const MxTextureKey *found = &entry->key;
+    if (found->source == key->source && found->kind == key->kind && found->mode == key->mode &&
+        found->width == key->width && found->height == key->height &&
+        found->viewport[0] == key->viewport[0] && found->viewport[1] == key->viewport[1] &&
+        found->length == key->length &&
+        (key->length == 0 || memcmp(found->name, key->name, key->length) == 0)) return entry;
+  }
+  return null;
+}
+
+static void mx_texture_unlink(MxTextureCache *cache, MxCachedTexture *entry) {
+  if (entry->older) entry->older->newer = entry->newer;
+  else cache->oldest = entry->newer;
+  if (entry->newer) entry->newer->older = entry->older;
+  else cache->newest = entry->older;
+}
+
+static void mx_texture_make_newest(MxTextureCache *cache, MxCachedTexture *entry) {
+  entry->older = cache->newest;
+  entry->newer = null;
+  if (cache->newest) cache->newest->newer = entry;
+  else cache->oldest = entry;
+  cache->newest = entry;
+}
+
+static void mx_texture_touch(MxTextureCache *cache, MxCachedTexture *entry) {
+  if (entry == cache->newest) return;
+  mx_texture_unlink(cache, entry);
+  mx_texture_make_newest(cache, entry);
+}
+
+static void mx_texture_remove(MxTextureCache *cache, MxCachedTexture *entry) {
+  MxCachedTexture *head = cache->buckets.get_or(entry->hash, null);
+  if (head == entry) {
+    if (entry->same_hash) cache->buckets[entry->hash] = entry->same_hash;
+    else cache->buckets.remove(entry->hash);
+  } else {
+    while (head->same_hash != entry) head = head->same_hash;
+    head->same_hash = entry->same_hash;
+  }
+  mx_texture_unlink(cache, entry);
+  cache->count--;
+  cache->cost -= entry->cost;
+  cache->release(entry->value);
+  free((void *)entry->key.name);
+  free(entry);
+}
+
+MxTextureCache *mx_texture_cache_new(void (*release)(const void *)) {
+  if (!release) return null;
+  MxTextureCache *cache = (MxTextureCache *)calloc(1, sizeof(MxTextureCache));
+  if (cache) cache->release = release;
+  return cache;
+}
+
+void mx_texture_cache_clear(MxTextureCache *cache) {
+  while (cache->oldest) mx_texture_remove(cache, cache->oldest);
+}
+
+void mx_texture_cache_free(MxTextureCache *cache) {
+  if (!cache) return;
+  mx_texture_cache_clear(cache);
+  cache->buckets = null;
+  free(cache);
+}
+
+const void *mx_texture_cache_get(MxTextureCache *cache, const MxTextureKey *key) {
+  if (!key || (key->length && !key->name)) return null;
+  MxCachedTexture *entry = mx_texture_find(cache, key, mx_texture_hash(key));
+  if (!entry) return null;
+  mx_texture_touch(cache, entry);
+  return entry->value;
+}
+
+bool mx_texture_cache_insert(MxTextureCache *cache, const MxTextureKey *key, const void *value, uint64_t cost) {
+  if (!key || !value || (key->length && !key->name)) return false;
+  uint64_t hash = mx_texture_hash(key);
+  MxCachedTexture *entry = mx_texture_find(cache, key, hash);
+  uint64_t unchanged = cache->cost - (entry ? entry->cost : 0);
+  if (cost > UINT64_MAX - unchanged) return false;
+  if (entry) {
+    cache->release(entry->value);
+    entry->value = value;
+    entry->cost = cost;
+    mx_texture_touch(cache, entry);
+  } else {
+    entry = (MxCachedTexture *)calloc(1, sizeof(MxCachedTexture));
+    if (!entry) return false;
+    entry->key = *key;
+    entry->key.name = null;
+    if (key->length) {
+      char *name = (char *)malloc(key->length);
+      if (!name) {
+        free(entry);
+        return false;
+      }
+      memcpy(name, key->name, key->length);
+      entry->key.name = name;
+    }
+    entry->value = value;
+    entry->hash = hash;
+    entry->cost = cost;
+    entry->same_hash = cache->buckets.get_or(hash, null);
+    cache->buckets[hash] = entry;
+    mx_texture_make_newest(cache, entry);
+    cache->count++;
+  }
+  cache->cost = unchanged + cost;
+  return true;
+}
+
+size_t mx_texture_cache_count(const MxTextureCache *cache) { return cache->count; }
+
+void mx_texture_cache_trim(MxTextureCache *cache, size_t count_limit, uint64_t byte_limit) {
+  while (cache->count > count_limit || cache->cost > byte_limit)
+    mx_texture_remove(cache, cache->oldest);
+}
+
+void mx_texture_cache_visit(const MxTextureCache *cache, void *context, void (*emit)(void *, const void *)) {
+  for (MxCachedTexture *entry = cache->oldest; entry; entry = entry->newer)
+    emit(context, entry->value);
+}

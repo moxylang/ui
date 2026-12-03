@@ -1,0 +1,191 @@
+enum { MX_GLYPH_ATLAS_SIDE = 1024 };
+enum { MX_GLYPH_MASK = 1, MX_GLYPH_COLOR = 5, MX_GLYPH_LCD = 12 };
+
+struct MxGlyphRaster {
+  const uint8_t *pixels;
+  size_t length;
+  size_t stride;
+  int32_t left;
+  int32_t top;
+  uint32_t width;
+  uint32_t height;
+  uint32_t kind;
+  bool padded;
+}
+
+struct MxGlyphPlacement {
+  int32_t left;
+  int32_t top;
+  uint32_t x;
+  uint32_t y;
+  uint32_t width;
+  uint32_t height;
+  uint32_t page;
+  uint32_t kind;
+}
+
+struct MxGlyphPage {
+  const uint8_t *pixels;
+  uint32_t channels;
+  uint32_t revision;
+}
+
+struct MxGlyphShelf {
+  uint8_t *pixels;
+  uint32_t channels;
+  uint32_t revision;
+  uint32_t x;
+  uint32_t y;
+  uint32_t row;
+}
+
+struct MxGlyphAtlas {
+  MxGlyphShelf *pages;
+  uint32_t count;
+  uint32_t capacity;
+  bool keep_pixels;
+}
+
+_Static_assert(sizeof(MxGlyphPlacement) == 32, "glyph placement ABI");
+
+MxGlyphAtlas *mx_glyph_atlas_new(bool keep_pixels) {
+  MxGlyphAtlas *atlas = (MxGlyphAtlas *)calloc(1, sizeof(MxGlyphAtlas));
+  if (atlas) atlas->keep_pixels = keep_pixels;
+  return atlas;
+}
+
+void mx_glyph_atlas_reset(MxGlyphAtlas *atlas) {
+  for i in 0..atlas->count { free(atlas->pages[i].pixels); }
+  atlas->count = 0;
+}
+
+void mx_glyph_atlas_free(MxGlyphAtlas *atlas) {
+  if (!atlas) return;
+  mx_glyph_atlas_reset(atlas);
+  free(atlas->pages);
+  free(atlas);
+}
+
+bool mx_glyph_atlas_needs_reset(const MxGlyphAtlas *atlas, size_t glyphs) {
+  return atlas->count > 8 || glyphs > 16384;
+}
+
+bool mx_glyph_atlas_page(const MxGlyphAtlas *atlas, uint32_t index, MxGlyphPage *output) {
+  if (index >= atlas->count) return false;
+  const MxGlyphShelf *page = &atlas->pages[index];
+  *output = MxGlyphPage{page->pixels, page->channels, page->revision};
+  return true;
+}
+
+static bool mx_glyph_add_page(MxGlyphAtlas *atlas, uint32_t channels) {
+  if (atlas->count == atlas->capacity) {
+    if (atlas->capacity > UINT32_MAX / 2) return false;
+    size_t capacity = atlas->capacity ? (size_t)atlas->capacity * 2 : 4;
+    if (capacity > SIZE_MAX / sizeof(MxGlyphShelf)) return false;
+    MxGlyphShelf *pages = (MxGlyphShelf *)realloc(atlas->pages, capacity * sizeof(MxGlyphShelf));
+    if (!pages) return false;
+    atlas->pages = pages;
+    atlas->capacity = (uint32_t)capacity;
+  }
+  uint8_t *pixels = null;
+  if (atlas->keep_pixels) {
+    pixels = (uint8_t *)calloc((size_t)MX_GLYPH_ATLAS_SIDE * MX_GLYPH_ATLAS_SIDE, channels);
+    if (!pixels) return false;
+  }
+  atlas->pages[atlas->count++] = MxGlyphShelf{ .pixels = pixels, .channels = channels };
+  return true;
+}
+
+static bool mx_glyph_pack(MxGlyphShelf *page, uint32_t width, uint32_t height, uint32_t border,
+  MxGlyphPlacement *placement) {
+  uint32_t x = page->x, y = page->y, row = page->row;
+  if (x + width > MX_GLYPH_ATLAS_SIDE) {
+    x = 0;
+    y += row;
+    row = 0;
+  }
+  if (y + height > MX_GLYPH_ATLAS_SIDE) return false;
+  // The two gutters stay transparent when the GPU filters across a glyph edge.
+  placement->x = x + border;
+  placement->y = y + border;
+  page->x = x + width;
+  page->y = y;
+  page->row = row > height ? row : height;
+  page->revision++;
+  return true;
+}
+
+bool mx_glyph_atlas_insert(MxGlyphAtlas *atlas, const MxGlyphRaster *raster, MxGlyphPlacement *output) {
+  uint32_t channels = raster->kind == MX_GLYPH_MASK ? 1 : 4;
+  uint32_t w = raster->width, h = raster->height;
+  uint32_t border = raster->padded ? 0 : 1;
+  uint32_t limit = MX_GLYPH_ATLAS_SIDE - 2 * border;
+  if (!raster->pixels || w == 0 || h == 0 || w > limit || h > limit ||
+      (raster->kind != MX_GLYPH_MASK && raster->kind != MX_GLYPH_COLOR && raster->kind != MX_GLYPH_LCD))
+    return false;
+  size_t row_bytes = (size_t)w * channels;
+  if (raster->stride < row_bytes || raster->length < row_bytes ||
+      (h > 1 && raster->stride > (raster->length - row_bytes) / (h - 1))) return false;
+
+  MxGlyphPlacement placement = { .left = raster->left, .top = raster->top,
+    .width = w, .height = h, .kind = raster->kind };
+  uint32_t index = 0;
+  while (index < atlas->count) {
+    MxGlyphShelf *page = &atlas->pages[index];
+    if (page->channels == channels && mx_glyph_pack(page, w + 2 * border, h + 2 * border, border, &placement))
+      break;
+    index++;
+  }
+  if (index == atlas->count) {
+    if (!mx_glyph_add_page(atlas, channels)) return false;
+    mx_glyph_pack(&atlas->pages[index], w + 2 * border, h + 2 * border, border, &placement);
+  }
+  uint8_t *pixels = atlas->pages[index].pixels;
+  if (pixels) {
+    size_t stride = MX_GLYPH_ATLAS_SIDE * channels;
+    uint8_t *left = pixels + placement.y * stride + placement.x * channels;
+    for row in 0..h {
+      memcpy(left + row * stride, raster->pixels + row * raster->stride, row_bytes);
+    }
+  }
+  placement.page = index;
+  *output = placement;
+  return true;
+}
+
+void mx_glyph_premultiply(uint8_t *rgba, size_t length) {
+  for i in 0..(length / 4) {
+    uint8_t *pixel = rgba + 4 * i;
+    uint32_t alpha = pixel[3];
+    for c in 0..3 { pixel[c] = (pixel[c] * alpha + 127) / 255; }
+  }
+}
+
+uint32_t mx_glyph_subpixel_x(double *pixels) {
+  double units = *pixels * 4;
+  if (!isfinite(units)) return 0;
+  double steps = copysign(ceil(fabs(units) - 0.5), units);
+  *pixels = floor(steps / 4);
+  return (uint32_t)(steps - *pixels * 4);
+}
+
+bool mx_scene_glyph(void *output, const MxGlyphPlacement *glyph, double x, double y, float scale,
+  bool snap_x, bool snap_y, const void *clip_src, uint32_t rgba, float opacity) {
+  if (!(scale > 0) || !isfinite(scale) || glyph->width == 0 || glyph->height == 0) return false;
+  MxSceneVector clip;
+  memcpy(&clip, clip_src, sizeof(clip));
+  float left = (float)(x + glyph->left), top = (float)(y - glyph->top);
+  if (snap_x) left = roundf(left);
+  if (snap_y) top = roundf(top);
+  left /= scale;
+  top /= scale;
+  float w = glyph->width / scale, h = glyph->height / scale;
+  if (!isfinite(left) || !isfinite(top) || left >= clip.x + clip.z ||
+      top >= clip.y + clip.w || left + w <= clip.x || top + h <= clip.y) return false;
+  float unit = 1.0f / MX_GLYPH_ATLAS_SIDE;
+  MxSceneInstance item = MxSceneInstance{ .rect = MxSceneVector{left, top, w, h}, .clip = clip,
+    .first = mx_scene_color(rgba, opacity), .params = MxSceneVector{0, 0, 0, (float)glyph->kind},
+    .uv = MxSceneVector{glyph->x * unit, glyph->y * unit, glyph->width * unit, glyph->height * unit} };
+  memcpy(output, &item, sizeof(item));
+  return true;
+}

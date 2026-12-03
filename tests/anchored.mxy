@@ -1,0 +1,147 @@
+#include "ui.mxy"
+using ui;
+
+ref struct Seen {
+  string[] draws;
+  int press_bubbles;
+  int clicks;
+  float opacity;
+}
+
+static Element sized(string id, float width, float height) {
+  Element e = div();
+  e.id = id;
+  e.style.width = px(width);
+  e.style.height = px(height);
+  return e;
+}
+
+static void press(Window window, float x, float y) {
+  Point at = Point{ .x = x, .y = y };
+  test_dispatch(window, Event{ .kind = EventKind::Down, .at = at, .key = 1 });
+  test_dispatch(window, Event{ .kind = EventKind::Up, .at = at, .key = 1 });
+}
+
+static void attached_layers() {
+  Seen seen = Seen{ .draws = [] };
+  Window window = test_window(200, 150, (Window live) => {
+    (void)live;
+    Element host = sized("host", 60, 30);
+    host.style.position = Position::Absolute;
+    host.style.edges = Edges{ .right = px(10), .bottom = px(10) };
+    host.style.overflow = Overflow::Clip;
+    host.style.opacity = 0.5f;
+    host.on_event = (Event event) => {
+      if (event.kind == EventKind::Down) seen.press_bubbles++;
+      return false;
+    };
+    Element trigger = sized("trigger", 60, 30);
+    Element popup = sized("popup", 90, 44);
+    popup.focusable = true;
+    popup.on_click = () => { seen.clicks++; };
+    popup.draw = (Canvas canvas) => {
+      seen.opacity = canvas.opacity;
+      seen.draws.push("popup");
+    };
+    AnchorOptions options = AnchorOptions{ .corner = AnchorCorner::TopLeft,
+      .target_corner = AnchorCorner::BottomRight, .offset = Point{ .x = 4, .y = 6 } };
+    child(host, deferred(anchored_to(popup, trigger, options), 5));
+    child(host, trigger);
+    Element ordinary = sized("ordinary", 200, 150);
+    ordinary.draw = (Canvas canvas) => {
+      seen.draws.push(canvas.element_id);
+    };
+    Element lower = sized("lower", 120, 110);
+    lower.draw = (Canvas canvas) => {
+      seen.draws.push(canvas.element_id);
+    };
+    Element equal = sized("equal", 10, 10);
+    equal.draw = (Canvas canvas) => {
+      seen.draws.push(canvas.element_id);
+    };
+    return children(stack(), [host, ordinary, deferred(lower, 3), deferred(equal, 5)]);
+  })!;
+  Element popup = by_id(window.root, "popup")!;
+  assert(popup.bounds.x == 36 && popup.bounds.y == 60);
+  assert(popup.bounds.w == 90 && popup.bounds.h == 44);
+  assert(by_id(window.root, "trigger")!.bounds.y == 110);
+  assert(popup.clip.w == 200 && popup.clip.h == 150);
+
+  paint_window(window, null);
+  assert(seen.draws.len == 4 && seen.opacity == 0.5f);
+  assert(seen.draws[0] == "ordinary" && seen.draws[1] == "lower" &&
+    seen.draws[2] == "popup" && seen.draws[3] == "equal");
+  Point at = Point{ .x = 60, .y = 75 };
+  Element[] path = window_hit_path(window, at);
+  assert(path[0].id == "popup" && path[1].id == "host" && path.len == 3);
+  press(window, at.x, at.y);
+  assert(seen.press_bubbles == 1 && seen.clicks == 1 && window.focused == "popup");
+}
+
+static void point_anchors() {
+  Element host = sized("host", 100, 50);
+  host.style.position = Position::Absolute;
+  host.style.edges = Edges{ .left = px(20), .top = px(25) };
+  host.style.overflow = Overflow::Clip;
+  AnchorOptions local = AnchorOptions{ .space = AnchorSpace::Local,
+    .position = Point{ .x = 10, .y = 5 } };
+  Element a = deferred_with_clip(anchored(sized("local", 80, 60), local), 1);
+  AnchorOptions snap = AnchorOptions{ .space = AnchorSpace::Window, .fit = AnchorFit::Snap,
+    .position = Point{ .x = 190, .y = 100 }, .margin = inset(5, 8) };
+  Element b = anchored(sized("snap", 85, 200), snap);
+  child(host, a);
+  child(host, b);
+  layout(child(stack(), host), bounds(0, 0, 200, 150), {});
+  assert(a.bounds.x == 30 && a.bounds.y == 30 && a.clip.x == 20 && a.clip.h == 50);
+  assert(b.bounds.x == 110 && b.bounds.y == 8);
+}
+
+static void scrolling_trigger() {
+  ScrollHandle scroll = scroll_handle();
+  Window window = test_window(120, 70, (Window live) => {
+    Element pane = sized("scroller", 120, 70);
+    Element trigger = sized("trigger", 70, 40);
+    Element popup = sized("popup", 105, 20);
+    popup.focusable = true;
+    AnchorOptions options = AnchorOptions{ .target_corner = AnchorCorner::BottomLeft,
+      .offset = Point{ .y = 4 } };
+    children(pane, [deferred(anchored_to(popup, trigger, options), 10),
+      trigger, sized("tail", 120, 120)]);
+    return track_scroll(live, pane, scroll);
+  })!;
+  assert(by_id(window.root, "popup")!.bounds.y == 44 && window.root.scroll_max == 90);
+  scroll_set_offset(scroll, Point{ .y = -25 });
+  test_refresh(window);
+  assert(by_id(window.root, "popup")!.bounds.y == 19);
+  focus(window, "popup");
+  test_refresh(window);
+  assert(scroll_offset(scroll).y == -25 && window.focused == "popup");
+  scroll_set_offset(scroll, Point{ .y = -45 });
+  test_refresh(window);
+  assert(by_id(window.root, "popup") == null && window.focused == null);
+}
+
+static void nested_attachments() {
+  Element trigger = sized("trigger", 20, 20);
+  Element first = sized("first", 30, 30);
+  Element second = sized("second", 20, 20);
+  AnchorOptions down = AnchorOptions{ .target_corner = AnchorCorner::BottomLeft };
+  anchored_to(first, trigger, down);
+  anchored_to(second, first, down);
+  Element inner = block();
+  inner.style.width = px(100);
+  children(inner, [second, first, trigger]);
+  Element root = child(block(), inner);
+  layout(root, bounds(0, 0, 120, 100), {});
+  assert(!first.anchor_hidden && !second.anchor_hidden);
+  assert(first.bounds.y == 20 && second.bounds.y == 50);
+  layout(child(block(), second), bounds(0, 0, 120, 100), {});
+  assert(second.anchor_hidden);
+}
+
+void main() {
+  attached_layers();
+  point_anchors();
+  scrolling_trigger();
+  nested_attachments();
+}

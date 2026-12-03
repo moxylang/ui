@@ -1,0 +1,131 @@
+namespace ui {
+  static bool editor_focus(Element? target) {
+    return target != null &&
+      (target.access.role == Role::TextField || target.access.role == Role::TextArea);
+  }
+
+  static void sync_focus(Window window, Element? tree) {
+    if (window.changing_focus) return;
+    window.changing_focus = true;
+    defer window.changing_focus = false;
+
+    while (!window.closed) {
+      if (window.prompt != null && tree == window.scene_root) tree = null;
+      string id = window.focused;
+      Element? before = by_id(window.root, id);
+      if (window.focus_pending && (window.requested_focus == null ||
+          by_id(tree, window.requested_focus) != null)) {
+        id = window.requested_focus;
+        window.requested_focus = null;
+        window.focus_pending = false;
+      }
+      Element? next = by_id(tree, id);
+      if (next == null) id = null;
+      else remember_list_focus(tree, next);
+      if (window.focused == id) {
+        window.root = tree;
+        if (window.token != 0 && editor_focus(before) != editor_focus(next))
+          mxp_ime_enable(window.token, editor_focus(next));
+        return;
+      }
+
+      // a chord still belongs to its original target if that target survived this render
+      clear_keys(window, by_id(tree, window.focused) != null);
+      if (window.closed) return;
+      window.root = tree;
+      window.focused = id;
+      window.composing = false;
+      notify(before, Event{ .kind = EventKind::Blur });
+      if (window.closed) return;
+      if (window.token != 0) mxp_ime_enable(window.token, editor_focus(next));
+      if (next != null) {
+        Bounds found = {0};
+        bool detached = false;
+        reveal(window, tree, next, &found, &detached);
+        notify(next, Event{ .kind = EventKind::Focus });
+      }
+      invalidate(window);
+      if (!window.focus_pending) return;
+    }
+  }
+
+  void focus(Window? window, string id) {
+    if (window == null || window.closed) return;
+    if (window.prompt != null && (window.root == window.scene_root || by_id(window.root, id) == null)) return;
+    if (window.focus_pending && window.requested_focus == id) return;
+    window.requested_focus = id;
+    window.focus_pending = true;
+    sync_focus(window, window.root);
+    if (window.focus_pending && !window.changing_focus) invalidate(window);
+  }
+
+  Element tab_index(Element element, int index) {
+    element.tab_index = index;
+    element.focusable = true;
+    element.skip_tab = false;
+    return element;
+  }
+
+  Element tab_stop(Element element, bool enabled) {
+    element.skip_tab = !enabled;
+    return element;
+  }
+
+  Element tab_group(Element element) {
+    element.tab_group = true;
+    return element;
+  }
+
+  struct TabEntry {
+    string id;
+    int[] path;
+    bool stop;
+  }
+
+  static void collect_tabs(Element element, int[] path, bool focus_only, string focused,
+    TabEntry[] *entries) {
+    if (element == null || element.anchor_hidden || element.style.opacity <= 0) return;
+    focus_only = focus_only || element.focus_only;
+    if (element.tab_group) path.push(element.tab_index);
+    if (element.focusable && !element.disabled && element.id != null &&
+        (!focus_only || element.id == focused)) {
+      int[] index = path;
+      index.push(element.tab_index);
+      (*entries).push(TabEntry{ .id = element.id, .path = index,
+        .stop = !focus_only && !element.skip_tab });
+    }
+    for item in element.children { collect_tabs(item, path, focus_only, focused, entries); }
+  }
+
+  static bool tab_before(TabEntry[] entries, int left, int right) {
+    int[] a = entries[left].path;
+    int[] b = entries[right].path;
+    for i in 0..(a.len < b.len ? a.len : b.len) {
+      if (a[i] != b[i]) return a[i] < b[i];
+    }
+    if (a.len != b.len) return a.len < b.len;
+    return left < right;
+  }
+
+  static void tab_focus(Window? window, bool reverse) {
+    if (window == null || window.closed) return;
+    TabEntry[] entries = [];
+    collect_tabs(window.root, [], false, window.focused, &entries);
+    int current = -1;
+    for i, item in entries { if (item.id == window.focused) current = i; }
+
+    int edge = -1;
+    int next = -1;
+    for i, item in entries {
+      if (!item.stop) continue;
+      if (edge < 0 || (reverse ? tab_before(entries, edge, i) : tab_before(entries, i, edge))) edge = i;
+      if (current < 0 || i == current || tab_before(entries, i, current) != reverse) continue;
+      if (next < 0 || (reverse ? tab_before(entries, next, i) : tab_before(entries, i, next))) next = i;
+    }
+    if (next < 0) next = edge;
+    if (next >= 0) focus(window, entries[next].id);
+  }
+
+  void focus_next(Window window) { tab_focus(window, false); }
+  void focus_prev(Window window) { tab_focus(window, true); }
+}

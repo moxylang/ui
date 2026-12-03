@@ -1,0 +1,150 @@
+namespace ui {
+  struct EditorLine {
+    string text;
+    TextSpan[] spans;
+    TextDirection direction;
+    long start;
+    long end;
+    long next;
+    float y;
+    float height;
+    float baseline;
+  }
+
+  ref struct TextAreaLayout {
+    string value;
+    TextFormatRange[] formats;
+    uint64_t font_revision;
+    EditorLine[] lines;
+    float width;
+    float height;
+    float scroll;
+    float goal_x;
+    bool vertical;
+    bool upstream;
+    bool follow;
+  }
+
+  static Bounds editor_box(Bounds rect) { return inset_bounds(rect, inset(11, 9)); }
+
+  static void append_editor_line(TextAreaLayout area, string value, long start, long end, long next,
+    float minimum, TextDirection base) {
+    string part = value.slice(start, end);
+    TextSpan[] spans = text_spans(value, area.formats, start, end);
+    TextDirection direction = inherit_text_direction(part, base);
+    float baseline = 0;
+    float height = spans.len > 0 ? directed_rich_metrics(spans, &baseline, direction).h
+      : text_height(part, 14, Font::Regular);
+    height = max(minimum, height) + 3;
+    area.lines.push(EditorLine{
+      .text = part, .spans = spans, .direction = direction, .start = start, .end = end, .next = next,
+      .y = area.height, .height = height, .baseline = baseline,
+    });
+    area.height += height;
+  }
+
+  static void *editor_shape(EditorLine line, uint32_t color) {
+    return line.spans.len > 0 ? rich_directed_line(line.spans, color, line.direction) : null;
+  }
+
+  static bool wrap_editor_paragraph(TextAreaLayout area, string value, long start, long end,
+    long next, float minimum, TextDirection base) {
+    TextSpan[] spans = text_spans(value, area.formats, start, end);
+    if (!spans.len) return false;
+    void *shape = rich_line(spans, 0);
+    if (shape == null) return false;
+    defer mxp_rich_free(shape);
+    long[] breaks = rich_breaks(shape, area.width);
+    if (!breaks.len || breaks[breaks.len - 1] != end - start) return false;
+    long from = start;
+    for offset in breaks {
+      long to = start + offset;
+      if (to <= from) continue;
+      append_editor_line(area, value, from, to, to == end ? next : to, minimum, base);
+      from = to;
+    }
+    return true;
+  }
+
+  static bool layout_area(TextAreaLayout area, string value, TextFormatRange[] formats, float width) {
+    width = max(1, width - 2);
+    if (area.width == width && area.value == value && area.font_revision == font_revision &&
+        same_formats(area.formats, formats)) return false;
+    area.width = width;
+    area.value = value;
+    area.formats = formats;
+    area.font_revision = font_revision;
+    area.lines = null;
+    area.height = 0;
+    float minimum = text_height("Mg", 14, Font::Regular);
+    long start = 0;
+    for (long i = 0; i <= value.len; i++) {
+      if (i < value.len && value[i] != '\r' && value[i] != '\n') continue;
+      long end = i;
+      if (i < value.len && value[i] == '\r' && i + 1 < value.len && value[i + 1] == '\n') i++;
+      long next = i < value.len ? i + 1 : i;
+      string rest = value.slice(start, end);
+      TextDirection base = base_text_direction(rest);
+      if (wrap_editor_paragraph(area, value, start, end, next, minimum, base)) {
+        start = next;
+        continue;
+      }
+      do {
+        long count = rest.len > 0 ? wrap_count(rest, width, 14, Font::Regular) : 0;
+        append_editor_line(area, value, start, start + count,
+          start + count == end ? next : start + count, minimum, base);
+        start += count;
+        if (start == end) break;
+        rest = rest.slice(count, rest.len);
+      } while (start < end);
+      start = next;
+    }
+    return true;
+  }
+
+  static int line_at_byte(TextAreaLayout area, long byte, bool upstream) {
+    int low = 0;
+    int high = area.lines.len;
+    while (low + 1 < high) {
+      int mid = low + (high - low) / 2;
+      if (area.lines[mid].start <= byte) low = mid;
+      else high = mid;
+    }
+    if (upstream && low > 0 && area.lines[low - 1].end == byte && area.lines[low].start == byte) low--;
+    return low;
+  }
+
+  static int line_at_y(TextAreaLayout area, float y) {
+    int low = 0;
+    int high = area.lines.len;
+    while (low + 1 < high) {
+      int mid = low + (high - low) / 2;
+      if (area.lines[mid].y <= y) low = mid;
+      else high = mid;
+    }
+    return low;
+  }
+
+  static float editor_offset(EditorLine line, void *shape, long offset) {
+    long at = offset >= line.end ? line.end : (offset < line.start ? line.start : offset);
+    if (shape != null) return mxp_rich_offset(shape, at - line.start);
+    return mxp_text_offset(line.text, 14, 0, at - line.start);
+  }
+
+  static float line_x(EditorLine line, long offset) {
+    void *shape = editor_shape(line, 0);
+    defer mxp_rich_free(shape);
+    return editor_offset(line, shape, offset);
+  }
+
+  static long hit_line(EditorLine line, float x) {
+    void *shape = editor_shape(line, 0);
+    defer mxp_rich_free(shape);
+    if (shape != null) return line.start + mxp_rich_hit(shape, x);
+    return line.start + mxp_text_hit(line.text, 14, 0, x);
+  }
+
+  static float max_area_scroll(TextAreaLayout area, Bounds box) {
+    return max(0, area.height - box.h);
+  }
+}

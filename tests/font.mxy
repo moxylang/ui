@@ -1,0 +1,154 @@
+#include "ui.mxy"
+#include <stdio.h>
+using ui;
+
+static bool has_family(string family) {
+  for name in font_families() { if (name == family) return true; }
+  return false;
+}
+
+static float advance(FontFace face, string sample) {
+  return rich_size([formatted_span(sample, TextFormat{ .face = face, .size = 20 })]).w;
+}
+
+static bool near(float value, float expected) {
+  return value > expected - 0.6f && value < expected + 0.6f;
+}
+
+static GlyphLine shape(FontFace face, string sample) {
+  return shape_line([formatted_span(sample, TextFormat{ .face = face, .size = 20 })]);
+}
+
+static void check_shaped_glyphs(FontFace plain, FontFace alternate) {
+  assert(shape_line([]).glyphs.len == 0 && shape(plain, "").size.w == 0);
+  GlyphLine regular = shape(plain, "A");
+  GlyphLine variant = shape(alternate, "A");
+  assert(regular.glyphs.len == 1 && variant.glyphs.len == 1);
+  ShapedGlyph glyph = regular.glyphs[0];
+  ShapedGlyph different = variant.glyphs[0];
+  assert(glyph.id > 0 && glyph.id != different.id);
+  assert(glyph.family == "Moxy Font Fixture" && different.family == glyph.family);
+  assert(glyph.start == 0 && glyph.end == 1 && !glyph.rtl);
+  assert(near(glyph.size, 20) && near(glyph.origin.x, 0) && near(glyph.origin.y, regular.baseline));
+  assert(near(glyph.advance, 12) && near(regular.size.w, glyph.advance));
+  assert(near(different.advance, 18) && near(variant.size.w, different.advance));
+  assert(glyph.ink.w > 0 && glyph.ink.h > 0 && glyph.ink.y < glyph.origin.y);
+
+  GlyphLine mixed = shape_line([
+    formatted_span("A", TextFormat{ .face = alternate, .size = 20 }),
+    formatted_span("A", TextFormat{ .face = plain, .size = 20 }),
+  ]);
+  assert(mixed.glyphs.len == 2 && near(mixed.size.w, 30));
+  assert(mixed.glyphs[0].start == 0 && mixed.glyphs[0].end == 1);
+  assert(mixed.glyphs[1].start == 1 && mixed.glyphs[1].end == 2);
+  assert(near(mixed.glyphs[1].origin.x, 18));
+  assert(mixed.glyphs[0].id == different.id && mixed.glyphs[1].id == glyph.id);
+
+  GlyphLine bidi = shape(FontFace{}, "é 👩‍💻 אב");
+  long[] boundaries = [0, 2, 3, 7, 10, 14, 15, 17, 19];
+  bool rtl = false;
+  for item in bidi.glyphs {
+    assert(item.start < item.end && boundaries.contains(item.start) && boundaries.contains(item.end));
+    if (item.rtl && item.start >= 15) rtl = true;
+  }
+  assert(bidi.glyphs.len > 0 && rtl);
+}
+
+static void add_memory_fixture() {
+  FILE *file = fopen("tests/assets/fixture.ttf", "rb");
+  assert(file != null);
+  defer fclose(file);
+  assert(fseek(file, 0, SEEK_END) == 0);
+  long length = ftell(file);
+  assert(length > 0 && fseek(file, 0, SEEK_SET) == 0);
+  void *bytes = malloc(length);
+  assert(bytes != null && fread(bytes, 1, length, file) == (size_t)length);
+  defer free(bytes);
+  assert(!register_font_data(bytes, 5));
+  assert(register_font_data(bytes, length));
+  assert(register_font_data(bytes, length));
+}
+
+static void check_font_lookup(FontFace plain) {
+  ResolvedFont face = resolve_font(plain, Font::Regular);
+  assert(face.id != 0 && face.family == plain.family);
+  FontFace alternate = plain;
+  alternate.features = "salt=1";
+  assert(resolve_font(alternate, Font::Regular).id == face.id);
+  FontMetrics metrics = resolved_font_metrics(face, 20);
+  assert(metrics.units_per_em == 1000 && near(metrics.ascent, 16) && near(metrics.descent, 4));
+  assert(near(resolved_font_metrics(face, 40).cap_height, metrics.cap_height * 2));
+
+  GlyphMetrics glyph = glyph_for_char(face, 'A', 20);
+  GlyphMetrics larger = glyph_for_char(face, 'A', 40);
+  GlyphLine regular = shape(plain, "A");
+  assert(glyph.id == regular.glyphs[0].id && glyph.id != shape(alternate, "A").glyphs[0].id);
+  assert(near(glyph.advance, 12) && larger.id == glyph.id && near(larger.advance, 24));
+  assert(glyph.ink.y < 0 && glyph.ink.w > 0 && glyph.ink.h > 0);
+  assert(near(glyph.ink.y, regular.glyphs[0].ink.y - regular.baseline));
+  assert(near(larger.ink.w, glyph.ink.w * 2));
+  assert(glyph_for_char(face, 'B', 20).id == 0);
+  assert(glyph_for_char(face, 0x1f310, 20).id == 0);
+  assert(glyph_for_char(face, 0xd800, 20).id == 0 && glyph_for_char(face, 0x110000, 20).id == 0);
+  assert(glyph_for_char(face, 'A', 0).id == 0 && glyph_for_char(ResolvedFont{}, 'A', 20).id == 0);
+  assert(resolved_font_metrics(ResolvedFont{ .id = 1000000 }, 20).units_per_em == 0);
+}
+
+void main() {
+  FontFace face = FontFace{ .family = "Moxy Font Fixture" };
+  assert(font_families().len > 0 && !has_family(face.family));
+  assert(!register_font("tests/assets/missing.ttf"));
+  assert(!register_font_data(null, 0));
+  ResolvedFont before = resolve_font(face, Font::Regular);
+  assert(before.id != 0 && before.family != face.family);
+  TextInput input = rich_text_input([formatted_span("AAA", TextFormat{ .face = face, .size = 20 })]);
+  TextAreaLayout area = TextAreaLayout{};
+  assert(layout_area(area, input.value, input.style.formats, 180));
+  assert(!layout_area(area, input.value, input.style.formats, 180));
+
+  add_memory_fixture();
+  assert(has_family(face.family));
+  assert(resolve_font(face, Font::Regular).id != before.id);
+  assert(resolved_font_metrics(before, 20).units_per_em > 0);
+  assert(near(advance(face, "A"), 12));
+  FontFace requested = FontFace{ .family = face.family, .weight = 650 };
+  assert(near(advance(requested, "A"), 12));
+  assert(layout_area(area, input.value, input.style.formats, 180));
+  assert(near(line_x(area.lines[0], 3), 36));
+
+  FontMetrics metrics = font_metrics(face, 20, Font::Regular);
+  assert(metrics.units_per_em == 1000 && near(metrics.ascent, 16) && near(metrics.descent, 4));
+  assert(near(metrics.cap_height, 14.4f) && near(metrics.x_height, 9.6f));
+  face.features = "salt=1";
+  assert(near(advance(face, "A"), 18));
+  FontFace plain = FontFace{ .family = face.family, .features = "salt=0" };
+  assert(near(advance(plain, "A"), 12));
+  assert(near(rich_size([
+    formatted_span("A", TextFormat{ .face = face, .size = 20 }),
+    formatted_span("A", TextFormat{ .face = plain, .size = 20 }),
+  ]).w, 30));
+  check_shaped_glyphs(plain, face);
+  check_font_lookup(plain);
+  face = plain;
+
+  assert(!has_family("Moxy Fallback Fixture"));
+  assert(register_font("tests/assets/fallback.ttf") && register_font("./tests/assets/fallback.ttf"));
+  assert(has_family("Moxy Fallback Fixture"));
+  float system_b = advance(face, "B");
+  face.fallbacks = "Moxy Fallback Fixture";
+  assert(near(advance(face, "B"), 19) && !near(system_b, 19));
+  assert(glyph_for_char(resolve_font(face, Font::Regular), 'B', 20).id == 0);
+  ResolvedFont fallback_face = resolve_font(FontFace{
+    .family = "Moxy Missing Fixture",
+    .fallbacks = "Moxy Other Missing Fixture, Moxy Fallback Fixture",
+  }, Font::Regular);
+  assert(fallback_face.family == "Moxy Fallback Fixture");
+  assert(near(glyph_for_char(fallback_face, 'B', 20).advance, 19));
+  GlyphLine fallback = shape(face, "AB");
+  assert(fallback.glyphs.len == 2 && near(fallback.size.w, 31));
+  assert(fallback.glyphs[0].family == "Moxy Font Fixture");
+  assert(fallback.glyphs[1].family == "Moxy Fallback Fixture");
+  assert(near(fallback.glyphs[1].advance, 19));
+  FontFace defaulted = FontFace{ .fallbacks = "Moxy Font Fixture" };
+  assert(near(advance(defaulted, "A"), advance(FontFace{}, "A")));
+}

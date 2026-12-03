@@ -1,0 +1,116 @@
+namespace ui {
+  enum WindowMode { Windowed, Maximized, Fullscreen }
+
+  struct WindowPlacement {
+    uint64_t display_id;
+    Point origin;
+    bool has_origin;
+  }
+
+  struct WindowGeometry {
+    Bounds frame;
+    Size content;
+    bool has_origin;
+  }
+
+  struct NativeWindowPlacement {
+    uint64_t display_id;
+    Point origin;
+    int has_origin;
+    int mode;
+    int initially_hidden;
+    int initially_unfocused;
+    int fixed_size;
+    int background;
+    int client_titlebar;
+    int color_space;
+  }
+  struct NativeWindowGeometry { Bounds frame; Size content; int has_origin; }
+
+  bool supports_window_placement() {
+    return desktop_active() && mxp_window_placement_supported() != 0;
+  }
+
+  bool window_has_fixed_size(Window? window) {
+    return window != null && !window.closed && window.fixed_size;
+  }
+
+  WindowGeometry window_geometry(Window? window) {
+    if (window == null || window.closed) return WindowGeometry{};
+    NativeWindowGeometry native;
+    if (window.token && mxp_window_geometry(window.token, &native))
+      return WindowGeometry{ .frame = native.frame, .content = native.content,
+        .has_origin = native.has_origin != 0 };
+    return WindowGeometry{ .frame = window.surface,
+      .content = Size{ .w = window.viewport.w, .h = window.viewport.h } };
+  }
+
+  WindowMode window_mode(Window? window) {
+    if (window == null || window.closed || !window.token) return WindowMode::Windowed;
+    return (WindowMode)mxp_window_mode(window.token);
+  }
+
+  bool supports_window_mode(Window? window, WindowMode mode) {
+    return window != null && !window.closed && window.token != 0 &&
+      mxp_window_mode_supported(window.token, (int)mode) != 0;
+  }
+
+  bool set_window_mode(Window? window, WindowMode mode) {
+    return window != null && !window.closed && window.token != 0 &&
+      mxp_set_window_mode(window.token, (int)mode) != 0;
+  }
+
+  bool resize_window(Window? window, Size content) {
+    if (window == null || window.closed || !(content.w > 0) || !(content.h > 0) ||
+        !isfinite(content.w) || !isfinite(content.h)) return false;
+    float width = max(content.w, window.min_width);
+    float height = max(content.h, window.min_height);
+    if (window.token != 0)
+      return window_mode(window) == WindowMode::Windowed &&
+        mxp_resize_window(window.token, width, height) != 0;
+    float surface_height = headless_surface_height(window, height);
+    if (!window.visible && window.root == null && managed_headless_window(window)) {
+      window.surface = bounds(0, 0, width, surface_height);
+      window.viewport = bounds(0, surface_height - height, width, height);
+      schedule_window_bounds(window);
+      return true;
+    }
+    refresh(window, width, surface_height, test_window_time(window));
+    if (window.id == 0) notify_window_bounds(window);
+    return !window.closed;
+  }
+
+  Signal? window_bounds_changes(Window? window) {
+    if (window == null || window.closed) return null;
+    if (window.bounds_signal == null) {
+      window.observed_geometry = window_geometry(window);
+      window.observed_mode = window_mode(window);
+      window.bounds_signal = signal();
+    }
+    return window.bounds_signal;
+  }
+
+  static void notify_window_bounds(Window window) {
+    if (window.closed || window.bounds_signal == null) return;
+    WindowGeometry previous = window.observed_geometry;
+    WindowGeometry current = window_geometry(window);
+    WindowMode mode = window_mode(window);
+    if (mode == window.observed_mode && previous.has_origin == current.has_origin &&
+        same_bounds(previous.frame, current.frame) && previous.content.w == current.content.w &&
+        previous.content.h == current.content.h) return;
+    window.observed_geometry = current;
+    window.observed_mode = mode;
+    emit(window.bounds_signal);
+  }
+
+  static void schedule_window_bounds(Window window) {
+    if (window.bounds_signal == null || window.bounds_task != 0 || window.id == 0) return;
+    Observer target = Observer{ .window = window };
+    window.bounds_task = after(0, () => {
+      Window? live = target.window;
+      if (live == null || live.closed) return;
+      live.bounds_task = 0;
+      notify_window_bounds(live);
+    });
+  }
+}

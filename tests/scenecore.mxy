@@ -1,0 +1,384 @@
+#include "../platform/gpu/scene.mxy"
+
+static void record_draw(MxLayers *layers, float x, uint64_t texture) {
+  float rect[4] = {x, 0, 10, 10}, clip[4] = {0, 0, 100, 100}, params[4] = {0};
+  mx_layers_record(layers, rect, clip, params, texture);
+}
+
+static void expect_order(MxLayers *layers, int[] order) {
+  const size_t *indices = null;
+  size_t count = mx_layers_end(layers, &indices);
+  assert(count == (size_t)order.len);
+  for i in 0..order.len { assert(indices[i] == (size_t)order[i]); }
+}
+
+static void paint_order() {
+  MxLayers *layers = mx_layers_new();
+  assert(layers != null && !mx_layers_active(layers));
+  defer mx_layers_free(layers);
+
+  mx_layers_begin(layers);
+  record_draw(layers, 0, 10);
+  record_draw(layers, 20, 20);
+  record_draw(layers, 0, 10);
+  record_draw(layers, 40, 20);
+  expect_order(layers, [0, 2, 1, 3]);
+
+  mx_layers_begin(layers);
+  record_draw(layers, 0, 10);
+  record_draw(layers, 12, 20);
+  record_draw(layers, 9, 0);
+  record_draw(layers, 12, 10);
+  expect_order(layers, [0, 1, 2, 3]);
+
+  mx_layers_begin(layers);
+  record_draw(layers, 0, 10);
+  float rect[4] = {0, 0, 45, 45}, clipped[4] = {20, 0, 25, 45}, normal[4] = {0};
+  mx_layers_record(layers, rect, clipped, normal, 20);
+  record_draw(layers, 2, 10);
+  expect_order(layers, [0, 2, 1]);
+
+  mx_layers_begin(layers);
+  record_draw(layers, 0, 10);
+  record_draw(layers, 40, 20);
+  float sprite[4] = {0, 0, 10, 10}, viewport[4] = {0, 0, 100, 100};
+  float transformed[4] = {0, 0, 1, 4};
+  mx_layers_record(layers, sprite, viewport, transformed, 10);
+  expect_order(layers, [0, 1, 2]);
+
+  mx_layers_begin(layers);
+  record_draw(layers, 7, 10);
+  float path[4] = {-8, 0, 30, 10}, bounds[4] = {-5, 0, 5, 10}, tile[4] = {1, 0, 0, 3};
+  mx_layers_record(layers, path, bounds, tile, 0);
+  record_draw(layers, 3, 10);
+  expect_order(layers, [0, 1, 2]);
+
+  mx_layers_begin(layers);
+  record_draw(layers, 0, 0);
+  mx_layers_begin(layers);
+  record_draw(layers, 0, 0);
+  mx_layers_begin(layers);
+  record_draw(layers, 0, 0);
+  expect_order(layers, []);
+  record_draw(layers, 0, 0);
+  expect_order(layers, []);
+  record_draw(layers, 0, 0);
+  mx_layers_begin(layers);
+  record_draw(layers, 0, 0);
+  expect_order(layers, []);
+  expect_order(layers, [0, 4, 1, 3, 2, 5]);
+  assert(!mx_layers_active(layers));
+  mx_layers_begin(layers);
+  expect_order(layers, []);
+  assert(!mx_layers_active(layers));
+  assert(mx_scene_can_batch(10, 0, false, false));
+  assert(mx_scene_can_batch(0, 10, true, true));
+  assert(!mx_scene_can_batch(10, 10, false, true));
+}
+
+struct PathField { int winding; float distance; }
+
+static void ring(MxSceneVector[] *edges, float x, float y, float radius) {
+  for i in 0..24 {
+    float a = (float)i * 6.283185307179586f / 24;
+    float b = (float)(i + 1) * 6.283185307179586f / 24;
+    (*edges).push(MxSceneVector{x + cosf(a) * radius, y + sinf(a) * radius,
+      x + cosf(b) * radius, y + sinf(b) * radius});
+  }
+}
+
+static PathField field(const MxSceneVector *edges, size_t count, float x, float y,
+  int winding, float reach) {
+  float distance = reach * reach;
+  for i in 0..count {
+    MxSceneVector edge = edges[i];
+    float dx = edge.z - edge.x, dy = edge.w - edge.y;
+    float cross = dx * (y - edge.y) - dy * (x - edge.x);
+    if (edge.y <= y && edge.w > y && cross > 0) winding++;
+    if (edge.w <= y && edge.y > y && cross < 0) winding--;
+    float t = ((x - edge.x) * dx + (y - edge.y) * dy) / fmaxf(dx * dx + dy * dy, 0.000001f);
+    t = fminf(1, fmaxf(0, t));
+    float ox = x - (edge.x + dx * t), oy = y - (edge.y + dy * t);
+    distance = fminf(distance, ox * ox + oy * oy);
+  }
+  return PathField{winding, distance};
+}
+
+struct DensePath {
+  const MxSceneVector *edges;
+  size_t count;
+  float scale;
+}
+
+static void verify_dense(void *context, const MxPathTile *tiles, size_t count,
+  const void *buffer, size_t edge_count) {
+  DensePath *path = (DensePath *)context;
+  const MxSceneVector *edges = (const MxSceneVector *)buffer;
+  float reach = 1.5f + 0.5f / path->scale, subpixel = 0.375f / path->scale;
+  float work = 0;
+  assert(count >= 36);
+  for i in 0..count {
+    MxPathTile tile = tiles[i];
+    MxSceneVector b = tile.bounds;
+    assert(tile.start + tile.count <= edge_count);
+    work += (b.z - b.x) * (b.w - b.y) * tile.count;
+    for x in [b.x - subpixel, (b.x + b.z) / 2, b.z + subpixel] {
+      for y in [b.y - subpixel, (b.y + b.w) / 2, b.w + subpixel] {
+        PathField expected = field(path->edges, path->count, x, y, 0, reach);
+        PathField actual = field(edges + tile.start, tile.count, x, y, tile.winding, reach);
+        assert(actual.winding == expected.winding, "winding at tile boundary");
+      }
+    }
+  }
+  assert(work < 188 * 166 * path->count * 0.17f);
+  for row in 0..83 {
+    for col in 0..94 {
+      float x = 10.51f + col * 2, y = 11.611f + row * 2;
+      PathField expected = field(path->edges, path->count, x, y, 0, reach);
+      PathField actual = PathField{0, reach * reach};
+      for i in 0..count {
+        MxPathTile tile = tiles[i];
+        MxSceneVector b = tile.bounds;
+        if (x < b.x || y < b.y || x >= b.z || y >= b.w) continue;
+        actual = field(edges + tile.start, tile.count, x, y, tile.winding, reach);
+        break;
+      }
+      assert(actual.winding == expected.winding && actual.distance == expected.distance);
+    }
+  }
+}
+
+static void dense_contours() {
+  MxSceneVector[] edges = [];
+  for row in 0..5 {
+    for col in 0..5 {
+      float x = 21 + col * 34.6f + (row % 2) * 9.9f, y = 20 + row * 36.8f;
+      ring(&edges, x, y, 17.2f);
+      ring(&edges, x, y, 8.3f);
+    }
+  }
+  MxSceneVector rect = MxSceneVector{0, 0, 207, 188};
+  MxSceneVector clip = MxSceneVector{10.2f, 11.3f, 188, 166};
+  DensePath path = DensePath{&edges[0], (size_t)edges.len, 1};
+  for scale in [1.0f, 1.25f, 2.0f] {
+    path.scale = scale;
+    size_t budget = mx_path_tile_budget();
+    assert(mx_path_tile(path.edges, path.count, &rect, &clip, 1.5f, scale, 1,
+      &budget, &path, verify_dense));
+  }
+  size_t small_budget = 1;
+  assert(!mx_path_tile(path.edges, path.count, &rect, &clip, 1.5f, 1, 1,
+    &small_budget, &path, verify_dense));
+  MxSceneVector small_clip = MxSceneVector{4, 3, 7, 6};
+  size_t budget = mx_path_tile_budget();
+  assert(!mx_path_tile(path.edges, path.count, &rect, &small_clip, 1.5f, 1, 1,
+    &budget, &path, verify_dense));
+  MxSceneVector overlapping[24];
+  for i in 0..24 { overlapping[i] = rect; }
+  assert(!mx_path_tile(overlapping, 24, &rect, &clip, 1.5f, 1, 1, &budget, &path, verify_dense));
+}
+
+static void verify_seed(void *context, const MxPathTile *tiles, size_t count,
+  const void *edges, size_t edge_count) {
+  (void)edges;
+  size_t wanted = *(size_t *)context;
+  assert(count == wanted && edge_count == 0);
+  for i in 0..count { assert(tiles[i].winding == -6 && tiles[i].count == 0); }
+}
+
+static void winding_seeds() {
+  MxSceneVector edges[24];
+  for i in 0..6 {
+    edges[i * 4] = MxSceneVector{0, 0, 0, 200};
+    edges[i * 4 + 1] = MxSceneVector{0, 200, 200, 200};
+    edges[i * 4 + 2] = MxSceneVector{200, 200, 200, 0};
+    edges[i * 4 + 3] = MxSceneVector{200, 0, 0, 0};
+  }
+  MxSceneVector rect = MxSceneVector{0, 0, 200, 200};
+  MxSceneVector clip = MxSceneVector{40, 40, 110, 110};
+  size_t budget = mx_path_tile_budget(), count = 16;
+  assert(mx_path_tile(edges, 24, &rect, &clip, 0, 1, 0, &budget, &count, verify_seed));
+  count = 0;
+  assert(mx_path_tile(edges, 24, &rect, &clip, 0, 1, 1, &budget, &count, verify_seed));
+}
+
+static int released_textures;
+
+static void release_texture(const void *value) {
+  released_textures += *(const int *)value;
+}
+
+static void texture_eviction() {
+  MxTextureCache *cache = mx_texture_cache_new(release_texture);
+  assert(cache != null);
+  defer mx_texture_cache_free(cache);
+
+  int bitmap = 1, animation = 2, vector = 4, replacement = 8;
+  MxTextureKey a = MxTextureKey{ .kind = 1, .source = 2 };
+  MxTextureKey b = MxTextureKey{ .kind = 2, .source = 1 };
+  // these numeric keys hash alike but name different textures
+  assert(mx_texture_hash(&a) == mx_texture_hash(&b));
+  assert(mx_texture_cache_insert(cache, &a, &bitmap, 16));
+  assert(mx_texture_cache_insert(cache, &b, &animation, 16));
+  char name[3] = {'s', 'v', 'g'};
+  MxTextureKey c = MxTextureKey{ .kind = 3, .name = name, .length = sizeof(name), .width = 12, .height = 8 };
+  assert(mx_texture_cache_insert(cache, &c, &vector, 32));
+  name[0] = 'x';
+  c.name = "svg";
+  assert(mx_texture_cache_get(cache, &c) == &vector);
+  assert(mx_texture_cache_get(cache, &a) == &bitmap);
+  mx_texture_cache_trim(cache, 2, 64);
+  assert(mx_texture_cache_count(cache) == 2 && released_textures == animation);
+  assert(mx_texture_cache_get(cache, &b) == null);
+
+  assert(mx_texture_cache_insert(cache, &a, &replacement, 48));
+  mx_texture_cache_trim(cache, 2, 64);
+  assert(mx_texture_cache_get(cache, &c) == null && mx_texture_cache_get(cache, &a) == &replacement);
+  assert(released_textures == bitmap + animation + vector);
+  mx_texture_cache_clear(cache);
+  assert(mx_texture_cache_count(cache) == 0 && released_textures == bitmap + animation + vector + replacement);
+}
+
+static void sprite_placement() {
+  MxSceneImage style = { .rect = MxSceneVector{10, 20, 60, 30},
+    .clip = MxSceneVector{0, 0, 100, 100}, .opacity = 0.5f, .fit = 1,
+    .radii = MxSceneVector{-3, 4, 0, 0}, .grayscale = 1 };
+  MxSceneInstance item;
+  assert(mx_scene_image_visible(&style));
+  mx_scene_image(&item, &style, 40, 40);
+  assert(item.rect.x == 25 && item.rect.y == 20 && item.rect.z == 30 && item.rect.w == 30);
+  assert(item.params.y == 1 && item.links.x == 0 && item.links.y == 0x40800000);
+  style.fit = 2;
+  mx_scene_image(&item, &style, 40, 40);
+  assert(item.rect.x == 10 && item.rect.z == 60 && item.uv.y == 0.25f && item.uv.w == 0.5f);
+  style.fit = 3;
+  mx_scene_image(&item, &style, 20, 10);
+  assert(item.rect.x == 30 && item.rect.y == 30 && item.rect.z == 20 && item.rect.w == 10);
+  style.fit = 4;
+  mx_scene_image(&item, &style, 20, 60);
+  assert(item.rect.x == 10 && item.rect.y == 20 && item.rect.z == 20 && item.rect.w == 30);
+  assert(item.uv.z == 1 && item.uv.w == 0.5f);
+  float transform[6] = {0, 1, -1, 0, 8, 2};
+  mx_scene_svg(&item, &style, true, 0xff0000ff, transform);
+  assert(item.first.x == 1 && item.first.w == 0.5f && item.params.z == 1 && item.params.w == 6);
+  assert(item.second.y == 1 && item.second.z == -1 && item.stroke.x == 8 && item.stroke.y == 2);
+  style.clip.x = NAN;
+  assert(!mx_scene_image_visible(&style));
+}
+
+static void glyph_atlas() {
+  MxGlyphAtlas *atlas = mx_glyph_atlas_new(true);
+  assert(atlas != null);
+  defer mx_glyph_atlas_free(atlas);
+  uint8_t rows[6] = {10, 20, 255, 255, 30, 40};
+  MxGlyphRaster raster = { .pixels = rows, .length = sizeof(rows), .stride = 4,
+    .left = -2, .top = 5, .width = 2, .height = 2, .kind = MX_GLYPH_MASK };
+  MxGlyphPlacement glyph;
+  assert(mx_glyph_atlas_insert(atlas, &raster, &glyph));
+  assert(glyph.page == 0 && glyph.x == 1 && glyph.y == 1);
+  MxGlyphPage page;
+  assert(mx_glyph_atlas_page(atlas, 0, &page) && page.channels == 1 && page.revision == 1);
+  const uint8_t *pixels = page.pixels + MX_GLYPH_ATLAS_SIDE;
+  assert(pixels[0] == 0 && pixels[1] == 10 && pixels[2] == 20 && pixels[3] == 0);
+  pixels += MX_GLYPH_ATLAS_SIDE;
+  assert(pixels[0] == 0 && pixels[1] == 30 && pixels[2] == 40 && pixels[3] == 0);
+  assert(page.pixels[1] == 0 && pixels[MX_GLYPH_ATLAS_SIDE + 1] == 0);
+
+  MxSceneInstance item;
+  float clip[4] = {0, 0, 20, 20};
+  assert(mx_scene_glyph(&item, &glyph, 8, 11, 2, false, false, clip, 0xff0000ff, 0.5f));
+  assert(item.rect.x == 3 && item.rect.y == 3 && item.rect.z == 1 && item.rect.w == 1);
+  assert(item.first.x == 1 && item.first.w == 0.5f && item.params.w == MX_GLYPH_MASK);
+  assert(item.uv.x == 1.0f / MX_GLYPH_ATLAS_SIDE && item.uv.z == 2.0f / MX_GLYPH_ATLAS_SIDE);
+  assert(!mx_scene_glyph(&item, &glyph, -10, 11, 2, false, false, clip, 0xff0000ff, 1));
+  raster.length--;
+  assert(!mx_glyph_atlas_insert(atlas, &raster, &glyph));
+  assert(mx_glyph_atlas_page(atlas, 0, &page) && page.revision == 1);
+
+  uint8_t rgba[4] = {255, 64, 127, 128};
+  mx_glyph_premultiply(rgba, sizeof(rgba));
+  assert(rgba[0] == 128 && rgba[1] == 32 && rgba[2] == 64 && rgba[3] == 128);
+  raster = MxGlyphRaster{ .pixels = rgba, .length = sizeof(rgba), .stride = 4,
+    .width = 1, .height = 1, .kind = MX_GLYPH_COLOR };
+  assert(mx_glyph_atlas_insert(atlas, &raster, &glyph) && glyph.page == 1);
+  raster.kind = MX_GLYPH_LCD;
+  assert(mx_glyph_atlas_insert(atlas, &raster, &glyph) && glyph.page == 1 && glyph.x == 4);
+  assert(mx_glyph_atlas_page(atlas, 1, &page) && page.channels == 4 && page.revision == 2);
+  mx_glyph_atlas_reset(atlas);
+  assert(!mx_glyph_atlas_page(atlas, 0, &page));
+  assert(mx_glyph_atlas_insert(atlas, &raster, &glyph) && glyph.page == 0 && glyph.x == 1);
+
+  double x = -0.25;
+  assert(mx_glyph_subpixel_x(&x) == 3 && x == -1);
+  x = 0.125;
+  assert(mx_glyph_subpixel_x(&x) == 0 && x == 0);
+  x = -0.125;
+  assert(mx_glyph_subpixel_x(&x) == 0 && x == 0);
+}
+
+static void glyph_page_reuse() {
+  MxGlyphAtlas *atlas = mx_glyph_atlas_new(false);
+  assert(atlas != null);
+  defer mx_glyph_atlas_free(atlas);
+  uint8_t *pixels = calloc(1024, 1024);
+  assert(pixels != null);
+  defer free(pixels);
+  MxGlyphRaster raster = { .pixels = pixels, .length = 1024 * 1024, .stride = 1024,
+    .width = 900, .height = 900, .kind = MX_GLYPH_MASK };
+  MxGlyphPlacement glyph;
+  assert(mx_glyph_atlas_insert(atlas, &raster, &glyph) && glyph.page == 0);
+  raster.width = 140;
+  raster.height = 200;
+  assert(mx_glyph_atlas_insert(atlas, &raster, &glyph) && glyph.page == 1);
+  raster.width = 120;
+  raster.height = 100;
+  assert(mx_glyph_atlas_insert(atlas, &raster, &glyph) && glyph.page == 0 && glyph.x == 903);
+  MxGlyphPage page;
+  assert(mx_glyph_atlas_page(atlas, 0, &page) && page.pixels == null && page.revision == 2);
+
+  mx_glyph_atlas_reset(atlas);
+  raster.width = 1023;
+  raster.height = 1023;
+  raster.padded = true;
+  for i in 0..9 {
+    assert(mx_glyph_atlas_insert(atlas, &raster, &glyph));
+    assert(glyph.page == (uint32_t)i && glyph.x == 0 && glyph.y == 0);
+  }
+  assert(mx_glyph_atlas_needs_reset(atlas, 0));
+  mx_glyph_atlas_reset(atlas);
+  assert(!mx_glyph_atlas_needs_reset(atlas, 16384) && mx_glyph_atlas_needs_reset(atlas, 16385));
+}
+
+static void svg_raster_placement() {
+  float rect[4] = {10, 20, 40, 20}, clip[4] = {96, 15, 70, 60};
+  float transform[6] = {0, 3, -3, 0, 96, 0};
+  assert(!mx_svg_visible(rect, clip, null) && mx_svg_visible(rect, clip, transform));
+  uint32_t size[2];
+  mx_svg_size(60, 30, 2, transform, size);
+  assert(size[0] == 720 && size[1] == 360);
+  mx_svg_size(2000, 1000, 4, null, size);
+  assert(size[0] == 4096 && size[1] == 2048);
+  float viewport[2], placement[4];
+  mx_svg_viewport(1, 60, 30, viewport);
+  assert(viewport[0] == 0 && viewport[1] == 0);
+  mx_svg_raster_fit(120, 60, 1, viewport, 40, 40, placement);
+  assert(placement[0] == 1.5f && placement[1] == 1.5f && placement[2] == 30 && placement[3] == 0);
+  mx_svg_viewport(3, 60, 30, viewport);
+  assert(viewport[0] == 60 && viewport[1] == 30);
+  mx_svg_raster_fit(120, 60, 3, viewport, 20, 10, placement);
+  assert(placement[0] == 2 && placement[1] == 2 && placement[2] == 40 && placement[3] == 20);
+  mx_svg_raster_fit(120, 60, 4, viewport, 20, 10, placement);
+  assert(placement[0] == 2 && placement[1] == 2 && placement[2] == 0 && placement[3] == 0);
+}
+
+int main() {
+  paint_order();
+  dense_contours();
+  winding_seeds();
+  texture_eviction();
+  sprite_placement();
+  glyph_atlas();
+  glyph_page_reuse();
+  svg_raster_placement();
+  return 0;
+}

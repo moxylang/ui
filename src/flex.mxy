@@ -1,0 +1,135 @@
+#include <math.h>
+
+namespace ui {
+  struct FlexSize { float main; float cross; }
+
+  struct FlexItem {
+    FlexSize preferred;
+    FlexSize minimum;
+    FlexSize maximum;
+    FlexSize transferred_min;
+    FlexSize transferred_max;
+    FlexSize used;
+    float main_start;
+    float main_end;
+    float cross_start;
+    float cross_end;
+    float basis;
+    float hypothetical;
+    float min_main;
+    float grow;
+    float shrink;
+    float violation;
+    float ratio;
+    float baseline;
+    AlignSelf align;
+    bool auto_main_start;
+    bool auto_main_end;
+    bool auto_cross_start;
+    bool auto_cross_end;
+    bool auto_cross_size;
+    bool frozen;
+  }
+
+  struct FlexLine {
+    size_t first;
+    size_t end;
+    float cross;
+    float baseline;
+  }
+
+  struct FlexLayout {
+    NativeLayoutConfig *config;
+    NativeLayoutItem *nodes;
+    FlexItem *items;
+    LayoutMeasure *context;
+    FlexSize space;
+    FlexSize gap;
+    bool row;
+    bool wrap;
+    bool wrap_reverse;
+  }
+
+  static float flex_nonnegative(float value) {
+    return isfinite(value) ? fmaxf(value, 0) : 0;
+  }
+
+  static float flex_constraint(float value) {
+    return isfinite(value) && (value >= 0 || value == -2) ? value : -1;
+  }
+
+  static float flex_limit(float value, float low, float high) {
+    if (high >= 0) value = fminf(value, high);
+    if (low >= 0) value = fmaxf(value, low);
+    return value;
+  }
+
+  static FlexSize flex_axes(bool row, float x, float y) {
+    return row ? FlexSize{x, y} : FlexSize{y, x};
+  }
+
+  static Size flex_dimensions(bool row, FlexSize axes) {
+    return row ? Size{axes.main, axes.cross} : Size{axes.cross, axes.main};
+  }
+
+  static FlexSize flex_measure(FlexLayout *flow, size_t index, FlexSize known, FlexSize available) {
+    if (known.main >= 0 && known.cross >= 0) return known;
+    if (known.main >= 0) available.main = known.main;
+    if (known.cross >= 0) available.cross = known.cross;
+    Size size;
+    Size dimensions = flex_dimensions(flow->row, known), space = flex_dimensions(flow->row, available);
+    measure_layout_item(flow->context, (uint32_t)index, dimensions.w, dimensions.h,
+      space.w, space.h, &size);
+    FlexSize measured = flex_axes(flow->row, flex_nonnegative(size.w), flex_nonnegative(size.h));
+    return FlexSize{known.main >= 0 ? known.main : measured.main,
+      known.cross >= 0 ? known.cross : measured.cross};
+  }
+
+  static float flex_gap_sum(float gap, size_t count) {
+    return count > 1 ? gap * (float)(count - 1) : 0;
+  }
+
+  static float flex_baseline(FlexLayout *flow, size_t index) {
+    Size size = flex_dimensions(flow->row, flow->items[index].used);
+    float y = 0;
+    if (!measure_layout_baseline(flow->context, (uint32_t)index, size.w, size.h, &y)) y = size.h;
+    if (flow->row && flow->nodes[index].overflow == (int)Overflow::Scroll)
+      y = clamp(y, 0, size.h);
+    return y;
+  }
+}
+
+#include "flexsize.mxy"
+#include "flexalign.mxy"
+
+namespace ui {
+  static bool compute_flex(NativeLayoutConfig *config, NativeLayoutItem *nodes, size_t count,
+    LayoutMeasure *context, NativeLayoutResult *out) {
+    bool row = config->axis == (int)Axis::Row;
+    FlexItem *items = (FlexItem *)calloc(count, sizeof(FlexItem));
+    FlexLine *lines = (FlexLine *)calloc(count + 1, sizeof(FlexLine));
+    defer free(items);
+    defer free(lines);
+    if ((!items && count > 0) || !lines) return false;
+    FlexLayout flow = FlexLayout{ .config = config, .nodes = nodes, .items = items, .context = context,
+      .space = flex_axes(row, flex_constraint(config->width), flex_constraint(config->height)),
+      .row = row, .wrap = config->wrap == (int)FlexWrap::Wrap ||
+        config->wrap == (int)FlexWrap::WrapReverse,
+      .wrap_reverse = config->wrap == (int)FlexWrap::WrapReverse };
+    Size dimensions = flex_dimensions(row, flow.space);
+    flow.gap = flex_axes(row, flex_gap(config->gap_x, dimensions.w), flex_gap(config->gap_y, dimensions.h));
+    for i in 0..count { flex_prepare(&flow, i); }
+    size_t line_count = flex_collect_lines(&flow, count, lines);
+    float main = flow.space.main < 0 ? flex_intrinsic_main(&flow, lines, line_count) : flow.space.main;
+    if (flow.space.main < 0)
+      flow.gap.main = flex_gap(row ? config->gap_x : config->gap_y, main);
+    for i in 0..line_count {
+      flex_resolve_main(&flow, lines[i], main);
+      flex_measure_line(&flow, &lines[i], main);
+    }
+    float cross = flex_resolve_cross(&flow, lines, line_count);
+    out->size = flex_dimensions(row, FlexSize{main, cross});
+    flex_place(&flow, lines, line_count, main, cross, out);
+    return true;
+  }
+}

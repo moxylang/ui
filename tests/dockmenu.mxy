@@ -1,0 +1,49 @@
+#include "ui.mxy"
+using ui;
+
+ref struct Selection { int calls; string label; }
+
+void main() {
+  App app = App{};
+  assert(dock_task_argument([]) == 0);
+  assert(dock_task_argument(["program", "--moxy-dock-task", "2"]) == 2);
+  assert(dock_task_argument(["program", "--moxy-dock-task"]) == -1);
+  assert(dock_task_argument(["program", "--moxy-dock-task", "0"]) == -1);
+  assert(dock_task_argument(["program", "--moxy-dock-task", "2147483648"]) == -1);
+  assert(dock_task_argument(["program", "--moxy-dock-task", "2x"]) == -1);
+  assert(dock_task_argument(["p", "--moxy-dock-task", "2", "--moxy-dock-task", "1"]) == -1);
+  Action scoped = Action{ .name = "open", .values = {"page": ActionValue::Text("Renderer")} };
+  assert(set_menus(app, [Menu{ .title = "Commands", .items = [
+    menu_action("Save", action("save")),
+  ] }]));
+  assert(set_dock_menu(app, [menu_action("Unavailable", action("unhandled")), menu_separator(),
+    submenu("Pages", [menu_action("Show Renderer", scoped)]),
+  ]));
+  assert(app_dock_menu(app).len == 3 && app_menus(app).len == 1);
+  assert(!set_dock_menu(app, [menu_action("", action("invalid"))]));
+
+  Selection output = Selection{};
+  Window window = Window{ .app = app, .viewport = bounds(0, 0, 80, 50),
+    .dirty = true, .active = true, .view = (Window w) => {
+      (void)w;
+      return on_action(div(), "open", ActionPhase::Bubble, (Window target, Action command) => {
+        assert(!target.closed);
+        match command.values["page"] {
+          ActionValue::Text(page) => { output.label = page; output.calls++; },
+          _ => assert(false),
+        }
+        return true;
+      });
+    },
+  };
+  assert(perform_dock_menu_action(window, 2) && output.calls == 0);
+  assert(!perform_dock_menu_action(window, 3));
+  test_refresh(window);
+  assert(output.calls == 1 && output.label == "Renderer");
+  test_refresh(window);
+  assert(output.calls == 1);
+  assert(!perform_dock_menu_action(window, 1));
+  assert(perform_dock_menu_action(window, 2) && output.calls == 2);
+  assert(set_dock_menu(app, []) && !perform_dock_menu_action(window, 2));
+  assert(app_dock_menu(app).len == 0 && app_menus(app).len == 1);
+}

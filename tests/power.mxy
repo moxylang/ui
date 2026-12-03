@@ -1,0 +1,105 @@
+#include "ui.mxy"
+using ui;
+
+ref struct PowerTrace { PowerMode[] modes; }
+ref struct SleepTrace { string[] events; int statuses; }
+ref struct IdleSleepTrace { IdleSleepGuard? guard; IdleSleepGuard? remaining; int calls; }
+
+static int simulate_power(App app) {
+  PowerTrace trace = PowerTrace{};
+  Signal changes = power_mode_changes(app)!;
+  assert(power_mode(app) == PowerMode::PowerUnknown && changes == power_mode_changes(app));
+  assert(!test_set_power_mode(app, (PowerMode)99));
+  Subscription subscription = observe(changes, () => { trace.modes.push(power_mode(app)); })!;
+  assert(test_set_power_mode(app, PowerMode::PowerLow));
+  assert(test_set_power_mode(app, PowerMode::PowerBalanced));
+  assert(power_mode(app) == PowerMode::PowerBalanced && !trace.modes.len);
+  assert(test_run_until_parked(app) && trace.modes.len == 1 && trace.modes[0] == PowerMode::PowerBalanced);
+  assert(test_set_power_mode(app, PowerMode::PowerUnknown));
+  assert(test_set_power_mode(app, PowerMode::PowerBalanced));
+  assert(test_run_until_parked(app) && trace.modes.len == 1);
+  assert(test_set_power_mode(app, PowerMode::PowerHigh) && test_run_until_parked(app));
+  assert(trace.modes.len == 2 && trace.modes[1] == PowerMode::PowerHigh);
+  unobserve(subscription);
+  assert(test_set_power_mode(app, PowerMode::PowerUnknown) && test_run_until_parked(app));
+  assert(trace.modes.len == 2 && power_mode(app) == PowerMode::PowerUnknown);
+  return 0;
+}
+
+static int simulate_sleep(App app) {
+  SleepTrace trace = SleepTrace{};
+  Signal sleep = system_sleep_events(app)!;
+  Signal wake = system_wake_events(app)!;
+  assert(sleep == system_sleep_events(app) && sleep != wake);
+  assert(system_sleep_status(app) == SystemSleepStatus::SleepEventsReady);
+  Subscription asleep = observe(sleep, () => {
+    assert(system_sleep_status(app) == SystemSleepStatus::SystemWillSleep);
+    trace.events.push("sleep");
+  })!;
+  Subscription awake = observe(wake, () => {
+    assert(system_sleep_status(app) == SystemSleepStatus::SystemDidWake);
+    trace.events.push("wake");
+  })!;
+  Subscription statuses = observe(system_sleep_status_changes(app)!, () => { trace.statuses++; })!;
+  batch_entities(app, () => {
+    assert(test_system_sleep(app, true));
+    assert(test_system_sleep(app, true));
+    assert(test_system_sleep(app, false));
+    assert(!trace.events.len && !trace.statuses);
+  });
+  assert(trace.events == ["sleep", "sleep", "wake"] && trace.statuses == 2);
+  unobserve(asleep);
+  assert(test_system_sleep(app, true) && trace.events.len == 3 && trace.statuses == 3);
+  unobserve(awake);
+  unobserve(statuses);
+  return 0;
+}
+
+static IdleSleepTrace? idle_sleep_trace;
+
+static int simulate_idle_sleep(App app) {
+  IdleSleepTrace trace = idle_sleep_trace!;
+  IdleSleepRequest first = prevent_idle_sleep(app, "Render café", (Result<IdleSleepGuard> answer) => {
+    assert(answer.is_ok());
+    trace.guard = answer.unwrap();
+    trace.calls++;
+  })!;
+  IdleSleepRequest cancelled = prevent_idle_sleep(app, "Cancelled rendering",
+    (Result<IdleSleepGuard> answer) => { assert(false, answer.is_ok() ? "unexpected success" : answer.error()); })!;
+  assert(first != null && cancelled != null && trace.calls == 0);
+  assert(cancel_idle_sleep(cancelled) && !cancel_idle_sleep(cancelled));
+  assert(test_run_until_parked(app) && trace.calls == 1);
+  assert(idle_sleep_active(trace.guard) && !cancel_idle_sleep(first));
+  IdleSleepGuard alias = trace.guard!;
+  trace.guard = null;
+  assert(idle_sleep_active(alias));
+  release_idle_sleep(alias);
+  release_idle_sleep(alias);
+  assert(!idle_sleep_active(alias));
+
+  assert(prevent_idle_sleep(app, " ", (Result<IdleSleepGuard> answer) => {
+    assert(answer.is_err());
+    trace.calls++;
+  }) != null);
+  assert(prevent_idle_sleep(app, "Presentation", (Result<IdleSleepGuard> answer) => {
+    trace.remaining = answer.unwrap();
+  }) != null);
+  assert(test_run_until_parked(app) && trace.calls == 2 && idle_sleep_active(trace.remaining));
+  assert(prevent_idle_sleep(app, "Pending at shutdown", (Result<IdleSleepGuard> answer) => {
+    assert(false, answer.is_ok() ? "unexpected success" : answer.error());
+  }) != null);
+  return 0;
+}
+
+int main() {
+  assert(power_mode(null) == PowerMode::PowerUnknown && power_mode_changes(null) == null);
+  assert(!test_set_power_mode(App{}, PowerMode::PowerLow));
+  assert(!test_system_sleep(App{}, true) && system_sleep_status(null) == SystemSleepStatus::SleepEventsUnavailable);
+  assert(run_headless(simulate_power) == 0);
+  assert(run_headless(simulate_sleep) == 0);
+  idle_sleep_trace = IdleSleepTrace{};
+  assert(run_headless(simulate_idle_sleep) == 0);
+  assert(!idle_sleep_active(idle_sleep_trace!.remaining));
+  idle_sleep_trace = null;
+  return 0;
+}

@@ -1,0 +1,251 @@
+#include "gridcells.mxy"
+
+namespace ui {
+  struct GridAxisShape { int start; int end; int explicit_count; }
+  struct GridShape { GridAxisShape columns; GridAxisShape rows; }
+
+  struct GridArea {
+    GridRange main;
+    GridRange cross;
+    bool main_fixed;
+    bool cross_fixed;
+  }
+
+  static float grid_repeat_breadth(GridLength length, float size, bool minimum) {
+    if (length.unit == GridUnit::Pixels) return flex_nonnegative(length.value);
+    if (length.unit == GridUnit::Percent) return flex_nonnegative(length.value) * size;
+    if (minimum && length.unit == GridUnit::Fraction) return 0;
+    return -1;
+  }
+
+  static int grid_explicit_count(NativeGridTracks tracks, float size, Length gap, int uniform) {
+    if (tracks.count == 0) return grid_limit(uniform, 0, grid_track_limit);
+    if (tracks.repeat != (int)GridRepeat::AutoFit && tracks.repeat != (int)GridRepeat::AutoFill)
+      return (int)(tracks.count > (uint32_t)grid_track_limit ? (uint32_t)grid_track_limit : tracks.count);
+
+    // Every track in an auto-repeat pattern needs a fixed minimum or maximum.
+    bool definite = isfinite(size) && size >= 0;
+    float pattern = 0;
+    for i in 0..tracks.count {
+      GridTrack track = tracks.data[i];
+      float minimum = grid_repeat_breadth(track.min, definite ? size : 0, true);
+      float maximum = grid_repeat_breadth(track.max, definite ? size : 0, false);
+      if (minimum < 0 && maximum < 0) return 0;
+      pattern += fmaxf(minimum, maximum);
+    }
+    int count = (int)(tracks.count > (uint32_t)grid_track_limit ? (uint32_t)grid_track_limit : tracks.count);
+    if (!definite) return count;
+    float spacing = flex_gap(gap, size);
+    float first = pattern + (float)(tracks.count - 1) * spacing;
+    if (first > size) return count;
+    float stride = pattern + (float)tracks.count * spacing;
+    float remaining = size - first;
+    if (stride == 0) return remaining > 0 ? grid_track_limit : count;
+    float repeats = 1 + floorf(remaining / stride);
+    return (int)fminf((float)grid_track_limit, repeats * (float)tracks.count);
+  }
+
+  static int grid_line_index(int index, int count) {
+    int line = index > 0 ? index - 1 : grid_max(-32767, index) + count + 1;
+    return grid_limit(line, -grid_track_limit, grid_track_limit);
+  }
+
+  static GridRange grid_resolve_span(GridPlacement placement, int count, bool *definite) {
+    int span = grid_limit(placement.span, 1, grid_track_limit);
+    *definite = placement.start != 0 || placement.end != 0;
+    if (!*definite) return GridRange{0, span};
+    if (placement.end == 0) {
+      int start = grid_line_index(placement.start, count);
+      return GridRange{start, start + span};
+    }
+    int end = grid_line_index(placement.end, count);
+    if (placement.start == 0) return GridRange{end - span, end};
+    int start = grid_line_index(placement.start, count);
+    return GridRange{grid_min(start, end), start == end ? end + 1 : grid_max(start, end)};
+  }
+
+  static GridRange grid_limit_span(GridRange range) {
+    int start = grid_limit(range.start, -grid_track_limit, grid_track_limit - 1);
+    return GridRange{start, grid_limit(range.end, start + 1, grid_track_limit)};
+  }
+
+  static GridPlacement grid_css_span(GridRange range, int count) {
+    int start = range.start < 0 ? range.start - count - 1 : range.start + 1;
+    int end = range.end < 0 ? range.end - count - 1 : range.end + 1;
+    return GridPlacement{start, end, 0};
+  }
+
+  static void grid_estimate(GridCells *axis, GridRange range, bool fixed) {
+    if (!fixed) {
+      axis->largest_span = grid_max(axis->largest_span, range.end);
+      return;
+    }
+    axis->start = grid_min(axis->start, grid_max(-grid_track_limit, range.start));
+    axis->end = grid_max(axis->end, grid_min(grid_track_limit, range.end));
+  }
+
+  static bool grid_mark_area(GridCells *main, GridCells *cross, GridRuns *runs, GridArea *area, bool automatic) {
+    area->main = grid_limit_span(area->main);
+    area->cross = grid_limit_span(area->cross);
+    if (!grid_mark_strips(main, runs, area->main, area->cross) ||
+        !grid_mark_strips(cross, runs, area->cross, area->main)) return false;
+    if (automatic) {
+      GridStrip *strip = &cross->strips[area->cross.start - cross->start];
+      strip->cursor = strip->has_cursor ? grid_max(strip->cursor, area->main.end) : area->main.end;
+      strip->has_cursor = true;
+    }
+    return true;
+  }
+
+  static GridRange grid_open_span(GridCells *cross, GridRuns *runs, GridRange across, int start, int count) {
+    GridRange candidate = GridRange{start, start + count};
+    int next = grid_collision(cross, runs, across, candidate);
+    while (next > candidate.start && next < grid_track_limit) {
+      candidate = GridRange{next, next + count};
+      next = grid_collision(cross, runs, across, candidate);
+    }
+    return next > candidate.start ? GridRange{next, next + count} : candidate;
+  }
+
+  static void grid_open_area(GridCells *main, GridCells *cross, GridRuns *runs, GridArea *area,
+    int main_cursor, int cross_cursor) {
+    int width = area->main.end, height = area->cross.end;
+    if (width >= main->end - main->start) {
+      // A full stripe only fits on the first track, in an entirely empty strip of rows.
+      if (main_cursor != main->start) cross_cursor++;
+      GridRange search = GridRange{cross_cursor, cross_cursor + height};
+      for (int next = grid_occupied_strip(cross, search); next > search.start; next = grid_occupied_strip(cross, search))
+        search = GridRange{next, next + height};
+      area->main = GridRange{main->start, main->start + width};
+      area->cross = search;
+      return;
+    }
+
+    while (true) {
+      GridRange across = GridRange{cross_cursor, cross_cursor + height};
+      GridRange along = grid_open_span(cross, runs, across, main_cursor, width);
+      if (along.end <= main->end) {
+        area->main = along;
+        area->cross = across;
+        return;
+      }
+      cross_cursor++;
+      main_cursor = main->start;
+    }
+  }
+
+  static bool grid_place_automatic(GridCells *main, GridCells *cross, GridRuns *runs, NativeLayoutItem *nodes,
+    GridArea *areas, size_t count, bool dense) {
+    if (!grid_grow_cells(main, grid_max(main->end, main->start + main->largest_span)) ||
+        !grid_grow_cells(cross, grid_max(cross->end, cross->start + cross->largest_span))) return false;
+    // Fixed items reserve their cells before the sparse or dense search starts.
+    for i in 0..count {
+      GridArea *area = &areas[i];
+      if (area->main_fixed && area->cross_fixed && !grid_mark_area(main, cross, runs, area, false)) return false;
+    }
+    // Items locked to a secondary track may extend the primary axis.
+    for i in 0..count {
+      GridArea *area = &areas[i];
+      if (!area->cross_fixed || area->main_fixed) continue;
+      GridRange stripe = grid_limit_span(area->cross);
+      GridStrip strip = cross->strips[stripe.start - cross->start];
+      int start = !dense && strip.has_cursor ? strip.cursor : main->start;
+      area->main = grid_open_span(cross, runs, area->cross, start, area->main.end);
+      if (!grid_mark_area(main, cross, runs, area, true)) return false;
+    }
+    int main_cursor = main->start, cross_cursor = cross->start;
+    for i in 0..count {
+      GridArea *area = &areas[i];
+      if (nodes[i].absolute || area->cross_fixed) continue;
+      if (area->main_fixed) {
+        int start = cross_cursor;
+        if (!dense && area->main.start < main_cursor) start++;
+        area->cross = grid_open_span(main, runs, area->main, start, area->cross.end);
+      } else {
+        grid_open_area(main, cross, runs, area, main_cursor, cross_cursor);
+      }
+      if (dense) {
+        main_cursor = main->start;
+        cross_cursor = cross->start;
+      } else {
+        main_cursor = area->main.end;
+        cross_cursor = area->cross.start;
+      }
+      if (!grid_mark_area(main, cross, runs, area, true)) return false;
+    }
+    return true;
+  }
+
+  static bool grid_place_items(NativeLayoutConfig *config, NativeLayoutItem *nodes, size_t count, GridShape *shape) {
+    int cols = grid_explicit_count(config->grid.columns, config->width, config->gap_x, config->grid.uniform_columns);
+    int rows = grid_explicit_count(config->grid.rows, config->height, config->gap_y, 0);
+    *shape = GridShape{GridAxisShape{0, cols, cols}, GridAxisShape{0, rows, rows}};
+    if (count == 0) return true;
+    int flow = config->grid.flow;
+    bool column = flow == (int)GridFlow::Column || flow == (int)GridFlow::ColumnDense;
+    bool dense = flow == (int)GridFlow::RowDense || flow == (int)GridFlow::ColumnDense;
+    GridCells main = GridCells{ .explicit_count = column ? rows : cols };
+    GridCells cross = GridCells{ .explicit_count = column ? cols : rows };
+    main.end = main.explicit_count;
+    cross.end = cross.explicit_count;
+    GridRuns runs = GridRuns{};
+    defer free(main.strips);
+    defer free(cross.strips);
+    defer free(runs.runs);
+    GridArea *areas = (GridArea *)calloc(count, sizeof(GridArea));
+    if (!areas) return false;
+    defer free(areas);
+    bool automatic = false;
+    for i in 0..count {
+      NativeLayoutItem *node = &nodes[i];
+      if (node->absolute) continue;
+      GridArea *area = &areas[i];
+      area->main = grid_resolve_span(column ? node->row : node->column, main.explicit_count, &area->main_fixed);
+      area->cross = grid_resolve_span(column ? node->column : node->row, cross.explicit_count, &area->cross_fixed);
+      automatic |= !area->main_fixed || !area->cross_fixed;
+      grid_estimate(&main, area->main, area->main_fixed);
+      grid_estimate(&cross, area->cross, area->cross_fixed);
+    }
+    if (automatic && !grid_place_automatic(&main, &cross, &runs, nodes, areas, count, dense)) return false;
+    for i in 0..count {
+      if (nodes[i].absolute) continue;
+      GridArea area = areas[i];
+      GridRange columns = grid_limit_span(column ? area.cross : area.main);
+      GridRange rows = grid_limit_span(column ? area.main : area.cross);
+      nodes[i].column = grid_css_span(columns, shape->columns.explicit_count);
+      nodes[i].row = grid_css_span(rows, shape->rows.explicit_count);
+      shape->columns.start = grid_min(shape->columns.start, columns.start);
+      shape->columns.end = grid_max(shape->columns.end, columns.end);
+      shape->rows.start = grid_min(shape->rows.start, rows.start);
+      shape->rows.end = grid_max(shape->rows.end, rows.end);
+    }
+    return true;
+  }
+
+  static bool grid_baseline_aligned(NativeLayoutItem item, int grid_align) {
+    int align = item.align ? item.align : grid_align;
+    return align == (int)GridAlign::Baseline && item.margin.top.unit != Unit::AutoMargin &&
+      item.margin.bottom.unit != Unit::AutoMargin;
+  }
+
+  static void grid_baseline(NativeLayoutConfig *config, NativeLayoutItem *nodes, size_t count,
+    LayoutMeasure *context, NativeLayoutResult *out) {
+    int best = -1;
+    for i in 0..count {
+      NativeLayoutItem item = nodes[i];
+      if (item.absolute) continue;
+      if (best < 0 || item.row.start < nodes[best].row.start ||
+          (item.row.start == nodes[best].row.start && grid_baseline_aligned(item, config->align) &&
+            !grid_baseline_aligned(nodes[best], config->align))) best = (int)i;
+    }
+    if (best < 0) return;
+    NativeLayoutItem item = nodes[best];
+    Bounds rect = item.rect;
+    float baseline = 0;
+    if (!measure_layout_baseline(context, (uint32_t)best, rect.w, rect.h, &baseline)) baseline = rect.h;
+    if (item.overflow == (int)Overflow::Scroll) baseline = clamp(baseline, 0, rect.h);
+    out->baseline = rect.y + baseline;
+    out->has_baseline = 1;
+  }
+
+}

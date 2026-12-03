@@ -1,0 +1,97 @@
+struct MxSceneImage {
+  MxSceneVector rect;
+  MxSceneVector clip;
+  float radius;
+  float opacity;
+  int fit;
+  int grayscale;
+  MxSceneVector radii;
+}
+
+_Static_assert(sizeof(MxSceneImage) == 64, "scene image ABI");
+
+bool mx_scene_image_visible(const void *input) {
+  if (!input) return false;
+  MxSceneImage image;
+  memcpy(&image, input, sizeof(image));
+  return isfinite(image.rect.x) && isfinite(image.rect.y) &&
+    isfinite(image.rect.z) && isfinite(image.rect.w) &&
+    isfinite(image.clip.x) && isfinite(image.clip.y) &&
+    isfinite(image.clip.z) && isfinite(image.clip.w) &&
+    image.rect.z > 0 && image.rect.w > 0 && image.clip.z > 0 && image.clip.w > 0 &&
+    image.opacity > 0;
+}
+
+static MxSceneInstance mx_scene_sprite(const MxSceneImage *image) {
+  MxSceneInstance item = MxSceneInstance{ .rect = image->rect, .clip = image->clip,
+    .first = MxSceneVector{0, 0, 0, image->opacity},
+    .params = MxSceneVector{image->radius, image->grayscale != 0, 0, 4},
+    .uv = MxSceneVector{0, 0, 1, 1} };
+  MxSceneVector radii = {fmaxf(0, image->radii.x), fmaxf(0, image->radii.y),
+    fmaxf(0, image->radii.z), fmaxf(0, image->radii.w)};
+  memcpy(&item.links, &radii, sizeof(radii));
+  return item;
+}
+
+void mx_scene_image(void *output, const void *input, uint32_t width, uint32_t height) {
+  MxSceneImage image;
+  memcpy(&image, input, sizeof(image));
+  MxSceneInstance item = mx_scene_sprite(&image);
+  if (width && height) {
+    float source_width = width, source_height = height;
+    float aspect = source_width / source_height;
+    float destination = item.rect.z / item.rect.w;
+    switch (image.fit) {
+      case 1:
+      case 3: {
+        float w = item.rect.z, h = item.rect.w;
+        if (image.fit == 3 && source_width <= w && source_height <= h) {
+          w = source_width;
+          h = source_height;
+        } else if (destination > aspect) {
+          w = h * aspect;
+        } else {
+          h = w / aspect;
+        }
+        item.rect.x += (item.rect.z - w) * 0.5f;
+        item.rect.y += (item.rect.w - h) * 0.5f;
+        item.rect.z = w;
+        item.rect.w = h;
+        break;
+      }
+      case 2:
+        if (destination < aspect) {
+          item.uv.z = destination / aspect;
+          item.uv.x = (1 - item.uv.z) * 0.5f;
+        } else {
+          item.uv.w = aspect / destination;
+          item.uv.y = (1 - item.uv.w) * 0.5f;
+        }
+        break;
+      case 4:
+        item.rect.z = fminf(item.rect.z, source_width);
+        item.rect.w = fminf(item.rect.w, source_height);
+        item.uv.z = item.rect.z / source_width;
+        item.uv.w = item.rect.w / source_height;
+        break;
+    }
+  }
+  memcpy(output, &item, sizeof(item));
+}
+
+void mx_scene_svg(void *output, const void *input, bool tinted, uint32_t tint, const float *transform) {
+  MxSceneImage image;
+  memcpy(&image, input, sizeof(image));
+  MxSceneInstance item = mx_scene_sprite(&image);
+  if (tinted) {
+    item.first = mx_scene_color(tint, image.opacity);
+    item.params.w = 6;
+  }
+  if (transform) {
+    memcpy(&item.second, transform, sizeof(item.second));
+    item.stroke.x = transform[4];
+    item.stroke.y = transform[5];
+    item.params.z = 1;
+  }
+  memcpy(output, &item, sizeof(item));
+}

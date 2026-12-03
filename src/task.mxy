@@ -1,0 +1,62 @@
+namespace ui {
+  struct FrameCallback { fn(Window, double) run; }
+
+  static int task_sequence;
+  static map[int, fn()] pending_tasks;
+
+  void on_next_frame(Window? window, fn(Window, double) callback) {
+    if (window == null || window.closed || callback == null) return;
+    window.frame_callbacks.push(FrameCallback{ .run = callback });
+    if (window.token != 0) mxp_schedule_frame(window.token);
+  }
+
+  static void run_frame_callbacks(Window window, double time) {
+    if (!window.frame_callbacks.len) return;
+    FrameCallback[] callbacks = window.frame_callbacks;
+    window.frame_callbacks = null;
+    run_frame_batch(window, time, callbacks);
+  }
+
+  static void run_frame_batch(Window window, double time, FrameCallback[] callbacks) {
+    App? app = window.app;
+    begin_entities(app);
+    defer finish_entities(app);
+    for callback in callbacks {
+      if (window.closed) break;
+      callback.run(window, time);
+    }
+  }
+
+  static void run_task(int id) {
+    App? app = running;
+    if (app == null || app.stopping || app.quit_requested || headless_running()) return;
+    fn() callback = pending_tasks.get_or(id, null);
+    if (callback == null) return;
+    pending_tasks.remove(id);
+    batch_entities(app, callback);
+  }
+
+  int after(double seconds, fn() callback) {
+    App? app = running;
+    if (app == null || app.stopping || app.quit_requested ||
+        callback == null || !isfinite(seconds)) return 0;
+    int id = ++task_sequence;
+    HeadlessRuntime? host = app.headless;
+    if (host != null) return queue_test_timer(host, id, seconds, callback);
+    pending_tasks[id] = callback;
+    mxp_after(id, seconds, run_task);
+    return id;
+  }
+
+  void cancel_task(int id) {
+    HeadlessRuntime? host = running_headless();
+    if (host != null) remove_test_timer(host, id);
+    else if (pending_tasks != null) pending_tasks.remove(id);
+  }
+
+  static void clear_tasks() {
+    HeadlessRuntime? host = running_headless();
+    if (host != null) host.timers = null;
+    else pending_tasks = null;
+  }
+}

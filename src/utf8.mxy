@@ -1,0 +1,19 @@
+#include <stddef.h>
+
+namespace ui {
+  static int utf8_scalar_width(const unsigned char *text, size_t length) {
+    if (length == 0) return 0;
+    unsigned char head = text[0];
+    if (head < 0x80) return 1;
+    int count = head >= 0xc2 && head <= 0xdf ? 2 : head >= 0xe0 && head <= 0xef ? 3
+      : head >= 0xf0 && head <= 0xf4 ? 4 : 0;
+    if (count == 0 || (size_t)count > length) return 0;
+    unsigned char second = text[1];
+    if ((head == 0xe0 && second < 0xa0) || (head == 0xed && second >= 0xa0) ||
+        (head == 0xf0 && second < 0x90) || (head == 0xf4 && second >= 0x90)) return 0;
+    for i in 1..count {
+      if ((text[i] & 0xc0) != 0x80) return 0;
+    }
+    return count;
+  }
+}

@@ -1,0 +1,130 @@
+#include "ui.mxy"
+using ui;
+
+ref struct PointerEvents { int clicks; int moves; int releases; }
+
+static void pointer(Window window, EventKind kind, float x, float y, int key) {
+  test_dispatch(window, Event{ .kind = kind, .at = Point{ .x = x, .y = y }, .key = key });
+}
+
+static Element region(Element pane, string id, float width, float height) {
+  pane.id = id;
+  pane.style.width = px(width);
+  pane.style.height = px(height);
+  pane.style.overflow = Overflow::Scroll;
+  return pane;
+}
+
+static Element sized(float width, float height) {
+  Element e = div();
+  e.style.width = px(width);
+  e.style.height = px(height);
+  return e;
+}
+
+static void vertical_drag() {
+  PointerEvents events = PointerEvents{};
+  Window window = test_window(128, 100, (Window window) => {
+    (void)window;
+    Element pane = region(div(), "pane", 128, 100);
+    pane.focusable = true;
+    Element item = sized(128, 300);
+    item.id = "item";
+    item.on_click = () => { events.clicks++; };
+    return child(pane, item);
+  })!;
+  focus(window, "pane");
+  pointer(window, EventKind::Move, 125, 10, 0);
+  assert(window.scrollbar_hover == "pane" && window.hovered == null);
+  pointer(window, EventKind::Down, 125, 10, 1);
+  assert(window.scrollbar_drag.id == "pane" && window.root.scroll == 0);
+  assert(window.focused == "pane" && window.pressed == null);
+  pointer(window, EventKind::Move, 10, 45, 1);
+  assert(window.root.scroll > 104.9f && window.root.scroll < 105.1f);
+  pointer(window, EventKind::Leave, -10, 110, 0);
+  assert(window.scrollbar_drag.id == "pane" && window.scrollbar_hover == null);
+  pointer(window, EventKind::Up, -10, 115, 1);
+  assert(window.scrollbar_drag.id == null && window.root.scroll == 200);
+  assert(window.focused == "pane" && events.clicks == 0);
+
+  pointer(window, EventKind::Down, 125, 2, 1);
+  pointer(window, EventKind::Up, 125, 2, 1);
+  assert(window.root.scroll == 0 && events.clicks == 0);
+  pointer(window, EventKind::Down, 20, 20, 1);
+  pointer(window, EventKind::Up, 20, 20, 1);
+  assert(events.clicks == 1);
+}
+
+static void reverse_horizontal() {
+  PointerEvents events = PointerEvents{};
+  Window window = test_window(100, 60, (Window window) => {
+    (void)window;
+    Element pane = region(row(), "reverse", 100, 60);
+    pane.style.reverse = true;
+    Element item = sized(300, 60);
+    item.on_event = (Event event) => {
+      if (event.kind == EventKind::Move && event.key == 1) events.moves++;
+      if (event.kind == EventKind::Up && event.key == 1) events.releases++;
+      return false;
+    };
+    return child(pane, item);
+  })!;
+  Scrollbar bar = scrollbar(window.root, true);
+  assert(bar.horizontal && bar.thumb.x > 60 && window.root.scroll_max == 200);
+  pointer(window, EventKind::Down, 90, 57, 1);
+  pointer(window, EventKind::Move, 0, 40, 1);
+  assert(window.root.scroll == 200);
+  assert(test_dispatch(window, Event{ .kind = EventKind::Key, .key = KeyEscape }));
+  pointer(window, EventKind::Move, 90, 40, 1);
+  pointer(window, EventKind::Up, 90, 40, 1);
+  assert(!window.scrollbar_drag.held && window.root.scroll == 200);
+  assert(events.moves == 0 && events.releases == 0);
+  pointer(window, EventKind::Down, 15, 57, 1);
+  pointer(window, EventKind::Move, 90, 57, 0);
+  assert(window.scrollbar_drag.id == null && window.root.scroll == 200);
+}
+
+static void nested_tracks() {
+  Window window = test_window(100, 100, (Window window) => {
+    (void)window;
+    Element outer = region(div(), "outer", 100, 100);
+    Element inner = child(region(div(), "inner", 100, 60), sized(100, 220));
+    return children(outer, [inner, sized(100, 210)]);
+  })!;
+  Point edge = Point{ .x = 97, .y = 20 };
+  assert(scrollbar_target(hit_path(window.root, edge), edge).element!.id == "outer");
+  Point body = Point{ .x = 40, .y = 20 };
+  assert(scrollbar_target(hit_path(window.root, body), body).element == null);
+  test_dispatch(window, Event{ .kind = EventKind::Scroll, .at = body, .delta = Point{ .y = -25 } });
+  assert(window.root.scroll == 0 && by_id(window.root, "inner")!.scroll == 25);
+}
+
+static void measure_tail() {
+  ListState state = list_state(1000, 150);
+  Window window = test_window(100, 80, (Window window) => {
+    return measured_list(window, "list", state, 80, (int index) => {
+      Element item = sized(100, 10);
+      item.id = "row.\(index)";
+      return item;
+    });
+  })!;
+  list_set_follow_mode(window, state, ListFollowMode::Tail);
+  test_refresh(window);
+  assert(list_is_following_tail(state));
+  pointer(window, EventKind::Down, 95, 5, 1);
+  pointer(window, EventKind::Up, 95, 5, 1);
+  assert(!list_is_following_tail(state) && window.root.scroll == 0);
+  pointer(window, EventKind::Down, 95, 5, 1);
+  pointer(window, EventKind::Move, 80, 92, 1);
+  pointer(window, EventKind::Up, 80, 92, 1);
+  assert(list_position(state).index == 992 && by_id(window.root, "row.999")!.bounds.y == 70);
+  assert(list_is_following_tail(state));
+  assert(window.root.scroll == window.root.scroll_max && window.scrollbar_drag.id == null);
+}
+
+void main() {
+  vertical_drag();
+  reverse_horizontal();
+  nested_tracks();
+  measure_tail();
+}

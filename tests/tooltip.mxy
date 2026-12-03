@@ -1,0 +1,194 @@
+#include "ui.mxy"
+using ui;
+
+ref struct Probe {
+  bool show;
+  bool covered;
+  bool disabled;
+  bool hide_details;
+  int builds;
+  int clicks;
+}
+
+static Element box(string id, float width, float height) {
+  Element element = div();
+  element.id = id;
+  element.style.width = px(width);
+  element.style.height = px(height);
+  return element;
+}
+
+static Element position(Element element, Point at) {
+  element.style.position = Position::Absolute;
+  element.style.edges = Edges{ .left = px(at.x), .top = px(at.y) };
+  return element;
+}
+
+static Point center(Element element) {
+  Bounds area = element.bounds;
+  return Point{area.x + area.w / 2, area.y + area.h / 2};
+}
+
+static void move(Window window, Point at) {
+  test_dispatch(window, Event{ .kind = EventKind::Move, .at = at });
+}
+
+static void settle(App app, double seconds) {
+  assert(test_advance_app(app, seconds), "failed to advance from \(test_time(app)) by \(seconds)");
+}
+
+static int hover_tests(App app) {
+  set_quit_mode(app, QuitMode::Explicit);
+  Probe probe = Probe{ .show = true };
+  Window window = open_window(app, WindowOptions{ .width = 320, .height = 160 }, (Window target) => {
+    (void)target;
+    Element root = stack();
+    Element clip = position(box("clip", 75, 29), Point{18, 20});
+    clip.style.overflow = Overflow::Clip;
+    if (probe.show) {
+      Element trigger = box("trigger", 75, 29);
+      trigger.disabled = probe.disabled;
+      child(clip, tooltip(trigger, (Window live) => {
+        assert(live.visible);
+        probe.builds++;
+        return box("hint", 120, 40);
+      }));
+    }
+    child(root, clip);
+    Element details = box("details", 75, 30);
+    hoverable_tooltip(details, (Window live) => {
+      Element entry = button(live, "help.action", "Clear trace", ControlTheme{}, () => {
+        probe.clicks++;
+      });
+      entry.style.width = px(112);
+      return entry;
+    });
+    tooltip_show_delay(details, 0.15);
+    Element holder = position(box("holder", 75, 30), Point{146, 24});
+    holder.style.opacity = probe.hide_details ? 0 : 1;
+    child(root, child(holder, details));
+    Element edge = position(box("edge", 20, 20), Point{295, 135});
+    child(root, tooltip_show_delay(tooltip(edge, (Window live) => {
+      assert(live.visible);
+      return box("edge.hint", 120, 45);
+    }), 0));
+    if (probe.covered) child(root, deferred(position(box("covered", 70, 24), Point{20, 20}), 30));
+    return root;
+  })!;
+  assert(window != null);
+  Point trigger = center(by_id(window.root, "trigger")!);
+  Point details = center(by_id(window.root, "details")!);
+  Point free = Point{8, 122};
+
+  move(window, trigger);
+  settle(app, 0.3);
+  assert(probe.builds == 0 && by_id(window.root, "hint") == null);
+  test_dispatch(window, Event{ .kind = EventKind::Leave, .at = free });
+  settle(app, 0.3);
+  assert(probe.builds == 0 && window.tooltip == null);
+
+  move(window, trigger);
+  settle(app, 0.4);
+  move(window, Point{trigger.x + 4, trigger.y});
+  settle(app, 0.12);
+  Element hint = by_id(window.root, "hint")!;
+  assert(hint != null && probe.builds == 1);
+  assert(hint.bounds.x == trigger.x + 11 && hint.clip.w == window.viewport.w);
+  assert(target(window_hit_path(window, center(hint))) == null);
+  test_dispatch(window, Event{ .kind = EventKind::Key, .key = KeyEscape });
+  assert(by_id(window.root, "hint") == null);
+  settle(app, 0.8);
+  assert(probe.builds == 1);
+
+  move(window, trigger);
+  settle(app, 0.25);
+  probe.covered = true;
+  invalidate(window);
+  settle(app, 0.4);
+  assert(probe.builds == 1 && window.tooltip == null);
+  probe.covered = false;
+  invalidate(window);
+  settle(app, 0);
+  settle(app, 0.6);
+  assert(by_id(window.root, "hint") != null);
+  probe.disabled = true;
+  invalidate(window);
+  settle(app, 0);
+  assert(window.tooltip == null && by_id(window.root, "hint") == null);
+  probe.disabled = false;
+
+  move(window, details);
+  settle(app, 0.14);
+  assert(by_id(window.root, "help.action") == null);
+  settle(app, 0.02);
+  Point action = center(by_id(window.root, "help.action")!);
+  move(window, free);
+  settle(app, 0.2);
+  assert(by_id(window.root, "help.action") != null);
+  move(window, action);
+  settle(app, 0.7);
+  assert(test_click(window, "help.action") && probe.clicks == 1);
+  test_dispatch(window, Event{ .kind = EventKind::Down, .at = action, .key = 1 });
+  test_dispatch(window, Event{ .kind = EventKind::Move, .at = free, .key = 1 });
+  settle(app, 0.7);
+  assert(by_id(window.root, "help.action") != null);
+  test_dispatch(window, Event{ .kind = EventKind::Up, .at = free, .key = 1 });
+  move(window, free);
+  settle(app, 0.49);
+  assert(by_id(window.root, "help.action") != null);
+  settle(app, 0.02);
+  assert(window.tooltip == null && by_id(window.root, "help.action") == null);
+
+  move(window, details);
+  settle(app, 0.2);
+  move(window, center(by_id(window.root, "help.action")!));
+  probe.hide_details = true;
+  invalidate(window);
+  settle(app, 0);
+  assert(window.tooltip == null && by_id(window.root, "help.action") == null);
+  probe.hide_details = false;
+
+  Point corner = center(by_id(window.root, "edge")!);
+  move(window, corner);
+  Element edge = by_id(window.root, "edge.hint")!;
+  assert(edge != null && edge.bounds.x < 295 && edge.bounds.y < 135);
+  assert(edge.bounds.x + edge.bounds.w < corner.x && edge.bounds.y + edge.bounds.h < corner.y);
+  assert(test_set_visible(window, false));
+  assert(window.tooltip == null && !window.tooltip_tracking);
+  assert(test_set_visible(window, true));
+  settle(app, 0.7);
+  assert(by_id(window.root, "edge.hint") == null);
+  move(window, trigger);
+  probe.show = false;
+  invalidate(window);
+  settle(app, 0.6);
+  assert(window.tooltip == null && by_id(window.root, "hint") == null);
+  move(window, details);
+  close_window(window);
+  settle(app, 0.5);
+  assert(window.tooltip == null);
+  return 0;
+}
+
+static void isolated_clock() {
+  Window window = test_window(120, 70, (Window target) => {
+    (void)target;
+    Element trigger = box("single", 80, 22);
+    return child(div(), tooltip(trigger, (Window live) => {
+      assert(live.visible);
+      return box("tip", 36, 16);
+    }));
+  })!;
+  move(window, Point{6, 6});
+  test_advance(window, 0.49);
+  assert(by_id(window.root, "tip") == null);
+  test_advance(window, 0.01);
+  assert(by_id(window.root, "tip") != null);
+  test_dispatch(window, Event{ .kind = EventKind::Scroll, .at = Point{6, 6} });
+  assert(by_id(window.root, "tip") == null);
+}
+
+void main() {
+  assert(run_headless(hover_tests) == 0);
+  isolated_clock();
+}

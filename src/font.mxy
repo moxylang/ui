@@ -1,0 +1,110 @@
+namespace ui {
+  enum Font { Regular, Semibold, Mono, Display }
+  enum FontSlant { Upright, Slanted, Oblique }
+
+  struct FontFace {
+    string family;
+    int weight;
+    FontSlant slant;
+    string fallbacks;
+    string features;
+  }
+
+  struct FontMetrics {
+    float ascent;
+    float descent;
+    float leading;
+    float cap_height;
+    float x_height;
+    int units_per_em;
+  }
+
+  struct ResolvedFont {
+    uint64_t id;
+    string family;
+  }
+
+  struct GlyphMetrics {
+    uint32_t id;
+    float advance;
+    Bounds ink;
+  }
+
+  struct ShapedGlyph {
+    long start;
+    long end;
+    uint32_t id;
+    bool rtl;
+    Point origin;
+    float advance;
+    float size;
+    Bounds ink;
+    string family;
+  }
+
+  struct GlyphLine {
+    Size size;
+    float baseline;
+    ShapedGlyph[] glyphs;
+  }
+
+  static uint64_t font_revision;
+
+  bool register_font(string path) {
+    if (path == null || !path.len) return false;
+    int result = mxp_font_file(path);
+    if (result > 1) font_revision++;
+    return result > 0;
+  }
+
+  bool register_font_data(const void *data, long length) {
+    if (data == null || length <= 0) return false;
+    int result = mxp_font_data(data, length);
+    if (result > 1) font_revision++;
+    return result > 0;
+  }
+
+  static void add_font_family(void *context, const char *name) {
+    string[] *families = (string[] *)context;
+    (*families).push(name);
+  }
+
+  string[] font_families() {
+    string[] families = [];
+    mxp_font_families(add_font_family, &families);
+    return families;
+  }
+
+  FontMetrics font_metrics(FontFace face, float size, Font fallback) {
+    FontMetrics metrics = {0};
+    if (size > 0 && size <= 8192) {
+      mxp_font_metrics(size, (int)fallback, face.family, face.weight, (int)face.slant,
+        face.fallbacks, &metrics);
+    }
+    return metrics;
+  }
+
+  static void resolved_family(void *context, const char *name) {
+    ResolvedFont *face = (ResolvedFont *)context;
+    face->family = name;
+  }
+
+  ResolvedFont resolve_font(FontFace face, Font fallback) {
+    ResolvedFont resolved = {0};
+    resolved.id = mxp_font_resolve((int)fallback, face.family, face.weight, (int)face.slant,
+      face.fallbacks, resolved_family, &resolved);
+    return resolved;
+  }
+
+  FontMetrics resolved_font_metrics(ResolvedFont font, float size) {
+    FontMetrics metrics = {0};
+    mxp_resolved_font_metrics(font.id, size, &metrics);
+    return metrics;
+  }
+
+  GlyphMetrics glyph_for_char(ResolvedFont font, uint32_t scalar, float size) {
+    GlyphMetrics metrics = {0};
+    mxp_glyph_for_char(font.id, scalar, size, &metrics);
+    return metrics;
+  }
+}

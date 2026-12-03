@@ -1,0 +1,120 @@
+namespace ui {
+  struct GridLeafMeasure {
+    Size size;
+    Size natural;
+  }
+
+  static GridLeafMeasure grid_measure_leaf(LayoutMeasure *context, uint32_t index, NativeLayoutItem *node,
+    Size basis, Size known, Size room, float content, bool place) {
+    BlockSizing leaf = block_sizing(node, basis, false);
+    Size size = Size{block_or(known.w, leaf.preferred.w), block_or(known.h, leaf.preferred.h)};
+    if (!place && !isnan(size.w) && !isnan(size.h))
+      return GridLeafMeasure{ .size = block_clamp_size(size, leaf) };
+    Size available = block_clamp_size(Size{block_or(size.w, room.w), block_or(size.h, room.h)}, leaf);
+    Size input = place ? Size{-1, -1} : Size{block_or(known.w, -1), block_or(known.h, -1)};
+    Size natural;
+    measure_layout_item(context, index, input.w, input.h,
+      isnan(available.w) ? content : flex_nonnegative(available.w),
+      isnan(available.h) ? content : flex_nonnegative(available.h), &natural);
+    natural = Size{flex_nonnegative(natural.w), flex_nonnegative(natural.h)};
+    size = block_clamp_size(Size{block_or(size.w, natural.w), block_or(size.h, natural.h)}, leaf);
+    if (leaf.ratio > 0) size.h = fmaxf(size.h, size.w / leaf.ratio);
+    return GridLeafMeasure{size, natural};
+  }
+
+  struct GridContributions {
+    GridSizingAxis *axis;
+    GridSizingAxis *other;
+    NativeLayoutConfig *config;
+    LayoutMeasure *measure;
+    Size basis;
+    float other_gutter;
+    bool horizontal;
+    bool other_base;
+  }
+
+  static float grid_basis(Size value, bool horizontal) { return horizontal ? value.w : value.h; }
+
+  static float grid_other_gutter(GridSizingAxis *axis, float basis, bool use_base) {
+    if (axis->length <= 3 || isnan(basis)) return 0;
+    int weight = axis->align == AlignLines::Around ? 2 : 1;
+    int ends = axis->align == AlignLines::Between ? 0 : 2;
+    if (axis->align != AlignLines::Between && axis->align != AlignLines::Around &&
+        axis->align != AlignLines::Evenly) return 0;
+    float sum = 0;
+    for (int i = 0; i < axis->length; i++) {
+      GridSizedTrack track = axis->tracks[i];
+      sum += use_base ? track.base : grid_track_size(track.style.max, basis);
+    }
+    float free = fmaxf(0, basis - sum);
+    int gutters = (axis->length - 3) / 2;
+    return free / (float)(gutters * weight + ends) * (float)weight;
+  }
+
+  static Size grid_estimate_area(GridContributions *pass, NativeLayoutItem *node) {
+    GridRange span = grid_track_span(pass->axis, pass->horizontal ? node->column : node->row);
+    GridRange across = grid_track_span(pass->other, pass->horizontal ? node->row : node->column);
+    float own_basis = grid_basis(pass->basis, pass->horizontal);
+    float other_basis = grid_basis(pass->basis, !pass->horizontal);
+    float along = 0, other = 0;
+    for (int i = span.start; i < span.end; i++) {
+      GridSizedTrack track = pass->axis->tracks[i];
+      float min = grid_track_size(track.style.min, own_basis), max = grid_track_size(track.style.max, own_basis);
+      if (min != max) {
+        along = NAN;
+        break;
+      }
+      along += track.base;
+    }
+    for (int i = across.start; i < across.end; i++) {
+      GridSizedTrack track = pass->other->tracks[i];
+      float size = pass->other_base ? track.base : grid_track_size(track.style.max, other_basis);
+      other += size + (i % 2 == 0 ? pass->other_gutter : 0);
+    }
+    return pass->horizontal ? Size{along, other} : Size{other, along};
+  }
+
+  static bool grid_auto_margin_value(Length length) {
+    return (length.unit != Unit::Pixels && length.unit != Unit::Percent && length.unit != Unit::Auto) ||
+      (length.unit != Unit::Auto && !isfinite(length.value));
+  }
+
+  static Size grid_measure_margins(NativeLayoutItem *node, Size area, float shim) {
+    return Size{
+      block_or(block_margin(node->margin.left, 0), 0) + block_or(block_margin(node->margin.right, 0), 0),
+      block_or(block_margin(node->margin.top, area.w), 0) + shim +
+        block_or(block_margin(node->margin.bottom, area.w), 0),
+    };
+  }
+
+  static Size grid_measure_known(GridContributions *pass, NativeLayoutItem *node, Size area, Size margin) {
+    BlockSizing style = block_sizing(node, area, true);
+    style.minimum = Size{block_or(style.minimum.w, 0), block_or(style.minimum.h, 0)};
+    Size known = style.preferred;
+    int horizontal = node->justify ? node->justify : pass->config->grid.justify_items;
+    int vertical = node->align ? node->align : pass->config->align;
+    bool stretch_x = horizontal == (int)GridAlign::Stretch || horizontal == (int)GridAlign::Inherit;
+    bool stretch_y = vertical == (int)GridAlign::Stretch || vertical == (int)GridAlign::Inherit;
+    if (isnan(known.w) && stretch_x && !isnan(area.w) &&
+        !grid_auto_margin_value(node->margin.left) && !grid_auto_margin_value(node->margin.right))
+      known.w = fmaxf(0, area.w - margin.w);
+    known = block_transfer(known, style.ratio);
+    if (isnan(known.h) && stretch_y && !isnan(area.h) &&
+        !grid_auto_margin_value(node->margin.top) && !grid_auto_margin_value(node->margin.bottom))
+      known.h = fmaxf(0, area.h - margin.h);
+    return block_clamp_size(block_transfer(known, style.ratio), style);
+  }
+
+  static float grid_intrinsic_size(GridContributions *pass, NativeLayoutItem *node, uint32_t index,
+    Size area, Size margin, float content) {
+    Size known = grid_measure_known(pass, node, area, margin);
+    float fixed = grid_basis(known, pass->horizontal);
+    if (!isnan(fixed)) return fixed;
+    Size available = pass->horizontal ? Size{NAN, area.h - margin.h} : Size{
+      area.w - block_or(block_margin(node->margin.left, area.w), 0) -
+        block_or(block_margin(node->margin.right, area.w), 0), NAN,
+    };
+    GridLeafMeasure found = grid_measure_leaf(pass->measure, index, node, area, known, available, content, false);
+    return grid_basis(found.size, pass->horizontal);
+  }
+}

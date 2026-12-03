@@ -1,0 +1,185 @@
+#include "ui.mxy"
+#include <stdatomic.h>
+static uintptr_t ui_thread;
+
+#ifdef _WIN32
+#include <windows.h>
+static void remember_thread() { ui_thread = GetCurrentThreadId(); }
+static bool on_ui_thread() { return ui_thread == GetCurrentThreadId(); }
+static void idle_worker() { Sleep(1); }
+#else
+#include <pthread.h>
+#include "std/time.mxy"
+static void remember_thread() { ui_thread = (uintptr_t)pthread_self(); }
+static bool on_ui_thread() { return pthread_equal((pthread_t)ui_thread, pthread_self()) != 0; }
+static void idle_worker() { sleep_ms(1); }
+#endif
+using ui;
+
+static atomic_int window_started;
+static atomic_int release_work;
+static atomic_int shutdown_started;
+static atomic_int release_shutdown;
+static atomic_int shutdown_returned;
+
+ref struct Probe {
+  BackgroundTask? closing;
+  BackgroundTask? waiting;
+  BackgroundTask? shutdown;
+  BackgroundTask[] extras;
+  BackgroundTask[] delivered;
+  int completions;
+}
+
+static void quit_when_running() {
+  if (atomic_load(&shutdown_started) == 0) {
+    after(0.005, quit_when_running);
+    return;
+  }
+  quit();
+}
+
+static void delivered(App app, Probe probe) {
+  assert(on_ui_thread());
+  probe.completions++;
+  if (probe.completions != 40) return;
+  cancel_ready(app);
+  probe.shutdown = spawn_background(app, () => {
+    assert(!on_ui_thread());
+    atomic_store(&shutdown_started, 1);
+    while (atomic_load(&release_shutdown) == 0) idle_worker();
+    atomic_store(&shutdown_returned, 1);
+    return (App live) => { (void)live; assert(false, "delivery after shutdown"); };
+  })!;
+  assert(probe.shutdown != null);
+  after(0.005, quit_when_running);
+}
+
+static void exercise_cancellation(App app, Window closing, Probe probe) {
+  if (atomic_load(&window_started) == 0) {
+    after(0.005, () => exercise_cancellation(app, closing, probe));
+    return;
+  }
+  assert(on_ui_thread() && background_status(probe.closing) == BackgroundStatus::BackgroundPending);
+  close_window(closing);
+  assert(background_status(probe.closing) == BackgroundStatus::BackgroundCancelled);
+  assert(cancel_background(probe.waiting) && !cancel_background(probe.waiting));
+  for task in probe.extras { assert(cancel_background(task)); }
+
+  Window receiving = test_app_window(app, 100, 100, (Window target) => {
+    (void)target;
+    return div();
+  })!;
+  Probe state = probe;
+  BackgroundTask with_window = spawn_background_for(receiving, () => {
+    assert(!on_ui_thread());
+    string value = "worker " + string(7 * 6);
+    return (Window live) => {
+      assert(live == receiving && value == "worker 42");
+      delivered(app, state);
+    };
+  })!;
+  assert(with_window != null);
+  probe.delivered.push(with_window);
+  for i in 1..40 {
+    BackgroundTask task = spawn_background(app, () => {
+      assert(!on_ui_thread());
+      string data = "task \(i)";
+      return (App live) => {
+        assert(live == app && data == "task \(i)");
+        delivered(live, state);
+      };
+    })!;
+    assert(task != null);
+    probe.delivered.push(task);
+  }
+  atomic_store(&release_work, 1);
+}
+
+static void finish_restart() {
+  if (atomic_load(&shutdown_returned) == 0) {
+    after(0.005, finish_restart);
+    return;
+  }
+  after(0.02, () => quit());
+}
+
+static bool worker_finished(BackgroundTask task) {
+  pthread_mutex_lock(&ui::background_queue_lock);
+  defer pthread_mutex_unlock(&ui::background_queue_lock);
+  for job in ui::background_ready {
+    if (job.id == task.id) return true;
+  }
+  return false;
+}
+
+static void cancel_ready(App app) {
+  BackgroundTask ready = spawn_background(app, () => {
+    return (App live) => { (void)live; assert(false, "delivery after cancelling ready work"); };
+  })!;
+  assert(ready != null);
+  double deadline = mxp_now() + 4;
+  while (!worker_finished(ready) && mxp_now() < deadline) idle_worker();
+  assert(worker_finished(ready) && background_status(ready) == BackgroundStatus::BackgroundPending);
+  assert(cancel_background(ready) && background_status(ready) == BackgroundStatus::BackgroundCancelled);
+}
+
+static void live() {
+  remember_thread();
+  Probe probe = Probe{};
+  assert(run((App app) => {
+    set_quit_mode(app, QuitMode::Explicit);
+    Window closing = test_app_window(app, 100, 100, (Window target) => {
+      (void)target;
+      return div();
+    })!;
+    probe.closing = spawn_background_for(closing, () => {
+      assert(!on_ui_thread());
+      atomic_store(&window_started, 1);
+      while (atomic_load(&release_work) == 0) idle_worker();
+      return (Window live) => { (void)live; assert(false, "delivery after close"); };
+    });
+    assert(probe.closing != null);
+    for i in 0..126 {
+      (void)i;
+      BackgroundTask task = spawn_background(app, () => {
+        while (atomic_load(&release_work) == 0) idle_worker();
+        return null;
+      })!;
+      assert(task != null);
+      probe.extras.push(task);
+    }
+    probe.waiting = spawn_background(app, () => {
+      assert(false, "cancelled queued task started");
+      return null;
+    });
+    assert(probe.waiting != null);
+    assert(spawn_background(app, () => { return null; }) == null);
+    after(0.005, () => exercise_cancellation(app, closing, probe));
+    after(8, () => { assert(false, "background test timed out"); });
+  }) == 0);
+  assert(probe.completions == 40);
+  for task in probe.delivered { assert(background_status(task) == BackgroundStatus::BackgroundCompleted); }
+  assert(background_status(probe.shutdown) == BackgroundStatus::BackgroundCancelled);
+  assert(atomic_load(&shutdown_returned) == 0);
+
+  assert(run((App app) => {
+    set_quit_mode(app, QuitMode::Explicit);
+    assert(spawn_background(app, () => {
+      return (App live) => { assert(live == app); finish_restart(); };
+    }) != null);
+    atomic_store(&release_shutdown, 1);
+    after(8, () => { assert(false, "background restart timed out"); });
+  }) == 0);
+}
+
+int main(string[] args) {
+  assert(background_status(null) == BackgroundStatus::BackgroundCancelled && !cancel_background(null));
+  assert(spawn_background(null, () => { return null; }) == null);
+  assert(spawn_background_for(null, () => { return null; }) == null);
+  if (args.len > 1 && args[1] == "--live") {
+    live();
+    print("Background delivery, cancellation, shutdown, and restart passed.");
+  }
+  return 0;
+}

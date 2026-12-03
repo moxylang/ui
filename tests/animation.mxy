@@ -1,0 +1,341 @@
+#include "ui.mxy"
+using ui;
+
+ref struct Motion {
+  bool visible;
+  int revision;
+  int views;
+  int draws;
+  float phase;
+}
+
+ref struct Sequence {
+  int stage;
+  int views;
+  float value;
+  bool revised;
+  bool visible;
+}
+
+static void check_layout_sequence() {
+  Sequence state = Sequence{ .visible = true };
+  Window window = test_window(180, 80, (Window window) => {
+    (void)window;
+    state.views++;
+    Element root = row();
+    if (!state.visible) return root;
+    Element bar = div();
+    bar.id = "bar";
+    return child(root, with_animations(bar, "size", [
+      Animation{ .duration = state.revised ? 1 : 0.5, .easing = ease_in_out },
+      Animation{ .duration = 0.5, .easing = (float value) => value * 1.25f },
+    ], (Element element, int stage, float value) => {
+      state.stage = stage;
+      state.value = value;
+      element.style.width = px(stage == 0 ? 20 + 64 * value : 84 + 8 * value);
+    }));
+  })!;
+
+  assert(state.stage == 0 && state.value == 0 && window.layout_animation);
+  test_advance(window, 0.25);
+  assert(state.stage == 0 && by_id(window.root, "bar")!.bounds.w == 52);
+  test_advance(window, 0.25);
+  assert(state.stage == 0 && state.value == 1 && window.layout_animation);
+  invalidate(window);
+  test_refresh(window);
+  assert(state.stage == 0 && by_id(window.root, "bar")!.bounds.w == 84);
+  test_advance(window, 0.25);
+  assert(state.stage == 1 && state.value == 0.625f);
+  assert(by_id(window.root, "bar")!.bounds.w == 89);
+  test_advance(window, 0.25);
+  assert(state.stage == 1 && state.value == 1.25f && !window.layout_animation);
+  int views = state.views;
+  test_advance(window, 1);
+  assert(state.views == views && by_id(window.root, "bar")!.bounds.w == 94);
+
+  state.revised = true;
+  invalidate(window);
+  test_refresh(window);
+  assert(state.stage == 0 && state.value == 0 && window.layout_animation);
+  test_advance(window, 0.5);
+  assert(state.stage == 0 && state.value == 0.5f);
+  state.visible = false;
+  invalidate(window);
+  test_refresh(window);
+  assert(!window.layout_animation);
+  state.visible = true;
+  invalidate(window);
+  test_refresh(window);
+  assert(state.stage == 0 && state.value == 0);
+}
+
+static void check_canvas_sequence() {
+  Sequence state = Sequence{};
+  Window window = test_window(30, 30, (Window window) => {
+    (void)window;
+    state.views++;
+    return animated_sequence_canvas("paint", [
+      Animation{}, Animation{ .duration = 0.25 },
+      Animation{ .duration = 0.5, .repeat = true },
+    ], (Canvas frame, int stage, float value) => {
+      assert(frame.bounds.w == 30);
+      state.stage = stage;
+      state.value = value;
+    });
+  })!;
+
+  paint_window(window, null);
+  assert(state.stage == 0 && state.value == 1 && window.frame_animation);
+  test_advance(window, 0.0625);
+  paint_window(window, null);
+  assert(state.stage == 1 && state.value == 0.25f);
+  test_advance(window, 2);
+  paint_window(window, null);
+  assert(state.stage == 1 && state.value == 1 && window.paint_animation);
+  paint_window(window, null);
+  assert(state.stage == 1 && state.value == 1);
+  test_advance(window, 0.125);
+  paint_window(window, null);
+  assert(state.stage == 2 && state.value == 0.25f && state.views == 1);
+  invalidate(window);
+  test_refresh(window);
+  test_advance(window, 0.5);
+  paint_window(window, null);
+  assert(state.stage == 2 && state.value == 0.25f && state.views == 2);
+  assert(window.frame_animation && !window.layout_animation);
+
+  Element empty = div();
+  assert(with_animations(empty, "empty", [], null) == empty && empty.animation == null);
+}
+
+static void check_stepped_layout() {
+  Sequence state = Sequence{};
+  Window window = test_window(100, 30, (Window window) => {
+    (void)window;
+    state.views++;
+    Element bar = div();
+    bar.id = "steps";
+    return child(row(), with_animation(bar, "steps",
+      Animation{ .duration = 1, .steps = 4, .max_fps = 1 },
+      (Element element, float value) => { element.style.width = px(20 + 40 * value); }));
+  })!;
+  paint_window(window, null);
+  assert(!window.frame_animation && window.animation_due == 0.25);
+  test_advance(window, 0.125);
+  assert(state.views == 1 && by_id(window.root, "steps")!.bounds.w == 20);
+  test_advance(window, 0.125);
+  paint_window(window, null);
+  assert(state.views == 2 && by_id(window.root, "steps")!.bounds.w == 30);
+  assert(window.animation_due == 0.5);
+  test_advance(window, 0.75);
+  paint_window(window, null);
+  assert(by_id(window.root, "steps")!.bounds.w == 60);
+  assert(!window.frame_animation && window.animation_due == 0);
+}
+
+static void check_capped_canvas() {
+  Sequence state = Sequence{};
+  Window window = test_window(30, 30, (Window window) => {
+    (void)window;
+    state.views++;
+    return animated_sequence_canvas("capped", [
+      Animation{ .duration = 0.25, .max_fps = 4 },
+      Animation{ .duration = 1, .max_fps = 2 },
+    ], (Canvas frame, int stage, float value) => {
+      assert(frame.bounds.w == 30);
+      state.stage = stage;
+      state.value = value;
+    });
+  })!;
+  paint_window(window, null);
+  assert(!window.frame_animation && window.animation_due == 0.25);
+  test_advance(window, 0.25);
+  paint_window(window, null);
+  assert(state.stage == 0 && state.value == 1 && window.frame_animation);
+  test_advance(window, 0.125);
+  paint_window(window, null);
+  assert(state.stage == 1 && state.value == 0.125f && !window.frame_animation);
+  assert(window.animation_due == 0.875 && state.views == 1);
+  animate(window, true);
+  assert(window.frame_animation && window.animation_due == 0);
+  animate(window, false);
+  paint_window(window, null);
+  assert(!window.frame_animation && window.animation_due == 0.875);
+  test_advance(window, 1);
+  paint_window(window, null);
+  assert(state.stage == 1 && state.value == 1 && window.animation_due == 0);
+}
+
+static Window synced_window(App app, Sequence state) {
+  return test_app_window(app, 30, 30, (Window window) => {
+    (void)window;
+    if (!state.visible) return div();
+    return animated_canvas("synced", Animation{ .duration = 1, .repeat = true, .synced = true },
+      (Canvas frame, float value) => { assert(frame.bounds.w == 30); state.value = value; });
+  })!;
+}
+
+static void check_synced_phase() {
+  App app = App{ .animation_epoch = 0.5 };
+  Sequence first = Sequence{ .visible = true };
+  Sequence second = Sequence{};
+  Window left = synced_window(app, first);
+  Window right = synced_window(app, second);
+  test_advance(left, 1.625);
+  test_advance(right, 1.625);
+  second.visible = true;
+  invalidate(right);
+  test_refresh(right);
+  paint_window(left, null);
+  paint_window(right, null);
+  assert(first.value == 0.125f && second.value == first.value);
+}
+
+static void check_reduced_motion() {
+  App app = App{};
+  Sequence layout = Sequence{};
+  Sequence canvas = Sequence{};
+  Window left = test_app_window(app, 60, 30, (Window window) => {
+    (void)window;
+    layout.views++;
+    return with_animations(div(), "layout", [
+      Animation{ .duration = 1, .steps = 4 },
+      Animation{ .duration = 1, .easing = (float value) => value * 1.25f },
+    ], (Element element, int stage, float value) => {
+      element.style.opacity = clamp(value, 0, 1);
+      layout.stage = stage;
+      layout.value = value;
+    });
+  })!;
+  Window right = test_app_window(app, 60, 30, (Window window) => {
+    (void)window;
+    canvas.views++;
+    return animated_sequence_canvas("paint", [
+      Animation{},
+      Animation{ .duration = 2, .repeat = true, .synced = true, .max_fps = 4,
+        .easing = (float value) => value + 0.25f,
+      },
+    ], (Canvas frame, int stage, float value) => {
+      assert(frame.reduced_motion == reduce_motion(app));
+      canvas.stage = stage;
+      canvas.value = value;
+    });
+  })!;
+  app.windows = [left, right];
+  paint_window(left, null);
+  paint_window(right, null);
+  assert(!reduce_motion(app) && left.animation_due == 0.25 && right.frame_animation);
+  test_advance(right, 0.5);
+  paint_window(right, null);
+  assert(canvas.stage == 1 && canvas.value == 0.5f && right.animation_due == 0.75);
+
+  set_reduce_motion(app, true);
+  assert(reduce_motion(app) && left.dirty && right.dirty);
+  assert(left.animation_due == 0 && right.animation_due == 0);
+  test_refresh(left);
+  test_refresh(right);
+  paint_window(left, null);
+  paint_window(right, null);
+  assert(layout.stage == 1 && layout.value == 1.25f && !left.frame_animation);
+  assert(canvas.stage == 1 && canvas.value == 0.25f && !right.frame_animation);
+  assert(left.animation_due == 0 && right.animation_due == 0);
+  assert(left.reduced_motion && right.reduced_motion);
+  int views = canvas.views + layout.views;
+  set_reduce_motion(app, true);
+  test_advance(left, 1);
+  test_advance(right, 2);
+  assert(views == canvas.views + layout.views);
+  animate(right, true);
+  assert(right.frame_animation);
+  animate(right, false);
+
+  set_reduce_motion(app, false);
+  test_refresh(right);
+  paint_window(right, null);
+  assert(!reduce_motion(app) && canvas.value == 0.5f && right.animation_due == 2.75);
+  close_window(left);
+  close_window(right);
+}
+
+void main() {
+  check_layout_sequence();
+  check_canvas_sequence();
+  check_stepped_layout();
+  check_capped_canvas();
+  check_synced_phase();
+  check_reduced_motion();
+  Motion state = Motion{ .visible = true };
+  Window window = test_window(180, 80, (Window window) => {
+    (void)window;
+    state.views++;
+    Element root = row();
+    if (!state.visible) return root;
+    Element bar = div();
+    bar.id = "bar";
+    child(root, with_animation(bar, "size.\(state.revision)",
+      Animation{ .duration = 1, .easing = ease_in_out }, (Element element, float value) => {
+        element.style.width = px(20 + 64 * value);
+      }));
+    Element preview = animated_canvas("preview", Animation{ .duration = 2, .repeat = true },
+      (Canvas frame, float value) => {
+        assert(frame.bounds.w == 20);
+        state.draws++;
+        state.phase = value;
+      });
+    preview.style.width = px(20);
+    return child(root, preview);
+  })!;
+
+  assert(by_id(window.root, "bar")!.bounds.w == 20);
+  test_advance(window, 0.25);
+  assert(by_id(window.root, "bar")!.bounds.w == 30);
+  invalidate(window);
+  test_refresh(window);
+  assert(by_id(window.root, "bar")!.bounds.w == 30);
+  test_advance(window, 0.25);
+  assert(by_id(window.root, "bar")!.bounds.w == 52);
+  test_advance(window, 0.5);
+  assert(by_id(window.root, "bar")!.bounds.w == 84 && !window.layout_animation);
+
+  int views = state.views;
+  paint_window(window, null);
+  assert(state.draws == 1 && state.phase == 0.5f && window.paint_animation);
+  test_advance(window, 1.25);
+  paint_window(window, null);
+  assert(state.views == views && state.phase == 0.125f);
+  animate(window, false);
+  assert(window.frame_animation);
+
+  state.revision++;
+  invalidate(window);
+  test_refresh(window);
+  assert(by_id(window.root, "bar")!.bounds.w == 20 && window.layout_animation);
+  paint_window(window, null);
+  assert(state.phase == 0.125f);
+
+  state.visible = false;
+  invalidate(window);
+  test_refresh(window);
+  paint_window(window, null);
+  assert(!window.layout_animation && !window.paint_animation && !window.frame_animation);
+  test_advance(window, 1);
+  state.visible = true;
+  invalidate(window);
+  test_refresh(window);
+  paint_window(window, null);
+  assert(by_id(window.root, "bar")!.bounds.w == 20 && state.phase == 0);
+
+  Motion once = Motion{};
+  Window one_shot = test_window(30, 30, (Window window) => {
+    (void)window;
+    return animated_canvas("once", Animation{ .duration = 0.5 }, (Canvas frame, float value) => {
+      assert(frame.bounds.w == 30);
+      once.phase = value;
+    });
+  })!;
+  paint_window(one_shot, null);
+  assert(once.phase == 0 && one_shot.frame_animation);
+  test_advance(one_shot, 0.5);
+  paint_window(one_shot, null);
+  assert(once.phase == 1 && !one_shot.frame_animation);
+}

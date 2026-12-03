@@ -1,0 +1,647 @@
+#include "ui.mxy"
+using ui;
+
+static Element item_size(float width, float height) {
+  Element item = div();
+  item.style.width = px(width);
+  item.style.height = px(height);
+  return item;
+}
+
+static void flex() {
+  Element first = grow(item_size(20, 10), 1);
+  first.style.max_width = 35;
+  Element second = grow(item_size(20, 20), 1);
+  Element root = children(row(), [first, second]);
+  root.style.padding = inset(10, 4);
+  root.style.gap = 5;
+  root.style.align = Align::Center;
+  layout(root, bounds(0, 0, 120, 40), {});
+  assert(first.bounds.x == 10 && first.bounds.y == 15 && first.bounds.w == 35);
+  assert(second.bounds.x == 50 && second.bounds.w == 60);
+
+  first.style.max_width = 0;
+  first.style.min_width = 16;
+  second.style.width = px(50);
+  layout(root, bounds(0, 0, 65, 40), {});
+  assert(first.bounds.w == 16 && second.bounds.w == 24);
+}
+
+static void tracks() {
+  Element root = grid(3);
+  root.style.gap = 5;
+  Element wide = div();
+  wide.style.span = 2;
+  wide.style.height = px(20);
+  Element side = div();
+  side.style.height = px(15);
+  Element below = div();
+  below.style.height = px(12);
+  children(root, [wide, side, below]);
+  layout(root, bounds(0, 0, 100, 60), {});
+  assert(wide.bounds.w == 65);
+  assert(side.bounds.x == 70 && side.bounds.w == 30);
+  assert(below.bounds.x == 0 && below.bounds.y == 25);
+}
+
+static bool near(float a, float b) { return a > b - 0.01f && a < b + 0.01f; }
+
+static void fractional_flex() {
+  Element first = item_size(20, 10), second = item_size(30, 10);
+  first.style.grow = 0.25f;
+  second.style.grow = 0.25f;
+  Element root = children(row(), [first, second]);
+  root.style.column_gap = percent(10);
+  layout(root, bounds(0, 0, 100, 20), {});
+  assert(first.bounds.w == 25 && second.bounds.x == 35 && second.bounds.w == 35);
+  root.style.justify = Justify::End;
+  layout(root, bounds(0, 0, 100, 20), {});
+  assert(first.bounds.x == 30 && second.bounds.x == 65);
+}
+
+static void explicit_tracks() {
+  Element root = grid_tracks([track(grid_px(60)), track(fr(1)), track(fr(2))],
+    [track(grid_px(30)), track(grid_auto())]);
+  root.style.grid.column_gap = px(6);
+  root.style.grid.row_gap = px(4);
+  Element left = grid_place(div(), grid_span(1, 2), grid_lines(1, 2));
+  Element middle = grid_place(div(), grid_lines(1, 2), grid_span(2, 1));
+  Element last = grid_place(item_size(25, 24), grid_lines(2, 3), grid_lines(-2, -1));
+  last.style.grid_justify_self = GridAlign::End;
+  Element badge = grid_place(div(), grid_lines(1, 2), grid_lines(3, -1));
+  badge.style.position = Position::Absolute;
+  badge.style.height = px(10);
+  badge.style.edges = Edges{ .left = px(5), .right = px(7), .bottom = px(4) };
+  children(root, [left, middle, last, badge]);
+  layout(root, bounds(10, 20, 300, 130), {});
+  assert(left.bounds.x == 10 && left.bounds.w == 60 && left.bounds.h == 58);
+  assert(middle.bounds.x == 76 && middle.bounds.w == 76 && middle.bounds.h == 30);
+  assert(last.bounds.x == 285 && last.bounds.y == 54 && last.bounds.h == 24);
+  assert(badge.bounds.x == 163 && badge.bounds.y == 36 && badge.bounds.w == 140);
+
+  Element proportional = grid_tracks([track(grid_percent(25)), track(fr(1))],
+    [track(grid_px(20)), track(grid_px(20)), track(grid_px(20))]);
+  proportional.id = "scroll-grid";
+  proportional.style.overflow = Overflow::Scroll;
+  proportional.style.grid.row_gap = px(4);
+  Element overflow = grid_place(div(), grid_span(-2, 1), grid_span(2, 1));
+  child(proportional, overflow);
+  layout(proportional, bounds(0, 0, 200, 29), {"scroll-grid": 99.0f});
+  assert(proportional.scroll_max == 39 && proportional.scroll == 39);
+  assert(overflow.bounds.x == 50 && overflow.bounds.w == 150 && overflow.bounds.y == 9);
+
+  Element empty = grid_tracks([track(grid_px(40))], [track(grid_px(25))]);
+  Element wrapper = div();
+  wrapper.style.align = Align::Start;
+  child(wrapper, empty);
+  layout(wrapper, bounds(0, 0, 200, 150), {});
+  assert(empty.bounds.w == 40 && empty.bounds.h == 25);
+}
+
+static void auto_placement() {
+  GridTrack column = track(grid_px(40));
+  GridTrack row = track(grid_px(18));
+  Element root = grid_tracks([column, column, column], [row]);
+  root.style.grid.auto_rows = [row];
+  Element first = grid_place(div(), grid_lines(0, 0), grid_span(0, 2));
+  Element blocked = grid_place(div(), grid_lines(0, 0), grid_span(0, 2));
+  Element small = div();
+  children(root, [first, blocked, small]);
+  layout(root, bounds(0, 0, 120, 80), {});
+  assert(blocked.bounds.x == 0 && blocked.bounds.y == 18);
+  assert(small.bounds.x == 80 && small.bounds.y == 18);
+  root.style.grid.flow = GridFlow::RowDense;
+  layout(root, bounds(0, 0, 120, 80), {});
+  assert(small.bounds.x == 80 && small.bounds.y == 0);
+
+  Element vertical = grid_tracks([column], [row, track(grid_px(25))]);
+  vertical.style.grid.flow = GridFlow::Column;
+  vertical.style.grid.auto_columns = [track(grid_px(35))];
+  Element top = div();
+  Element foot = div();
+  Element next = div();
+  children(vertical, [top, foot, next]);
+  layout(vertical, bounds(0, 0, 120, 90), {});
+  assert(top.bounds.x == 0 && top.bounds.y == 0);
+  assert(foot.bounds.x == 0 && foot.bounds.y == 18);
+  assert(next.bounds.x == 40 && next.bounds.y == 0 && next.bounds.w == 35);
+}
+
+static void dense_columns_with_implicit_rows() {
+  GridTrack row = track(grid_px(18));
+  Element root = grid_tracks([track(grid_px(40))], [row, row, row]);
+  root.style.grid.auto_rows = [track(grid_px(12)), track(grid_px(14))];
+  root.style.grid.auto_columns = [track(grid_px(30))];
+  root.style.grid.flow = GridFlow::Column;
+  Element blocker = grid_place(div(), grid_lines(-5, -4), grid_span(1, 1));
+  Element first = grid_place(div(), grid_span(0, 2), grid_lines(0, 0));
+  Element second = grid_place(div(), grid_span(0, 2), grid_lines(0, 0));
+  Element small = div();
+  Element badge = grid_place(item_size(7, 6), grid_lines(-5, -4), grid_lines(2, 3));
+  badge.style.position = Position::Absolute;
+  badge.style.edges = Edges{ .left = px(0), .top = px(0) };
+  children(root, [blocker, first, second, small, badge]);
+
+  layout(root, bounds(0, 0, 130, 90), {});
+  assert(blocker.bounds.y == 0 && blocker.bounds.h == 14);
+  assert(first.bounds.x == 0 && first.bounds.y == 14);
+  assert(second.bounds.x == 40 && second.bounds.y == 0);
+  assert(small.bounds.x == 40 && small.bounds.y == 32);
+  assert(badge.bounds.x == 40 && badge.bounds.y == 0);
+  root.style.grid.flow = GridFlow::ColumnDense;
+  layout(root, bounds(0, 0, 130, 90), {});
+  assert(small.bounds.x == 0 && small.bounds.y == 50);
+  assert(badge.bounds.x == 40 && badge.bounds.y == 0);
+}
+
+static void responsive_tracks() {
+  Element root = grid_tracks([minmax(grid_px(90), fr(1))], []);
+  root.style.grid.repeat_columns = GridRepeat::AutoFit;
+  root.style.gap = 10;
+  Element first = div();
+  first.style.height = px(20);
+  Element second = div();
+  second.style.height = px(20);
+  children(root, [first, second]);
+  layout(root, bounds(0, 0, 340, 60), {});
+  assert(near(first.bounds.w, 165) && near(second.bounds.x, 175));
+  root.style.grid.repeat_columns = GridRepeat::AutoFill;
+  layout(root, bounds(0, 0, 340, 60), {});
+  assert(near(first.bounds.w, 320.0f / 3) && near(second.bounds.x, 350.0f / 3));
+  layout(root, bounds(0, 0, 170, 60), {});
+  assert(second.bounds.x == 0 && second.bounds.y == 30 && second.bounds.w == 170);
+}
+
+static void fractional_track_minimums() {
+  Element root = grid_tracks([minmax(grid_px(80), fr(0.1f)), track(fr(1)), track(fr(0.25f))],
+    [track(grid_px(30))]);
+  root.style.grid.column_gap = px(10);
+  Element first = div(), second = div(), third = div();
+  children(root, [first, second, third]);
+  layout(root, bounds(0, 0, 210, 30), {});
+  assert(first.bounds.w == 80);
+  assert(second.bounds.x == 90 && near(second.bounds.w, 88));
+  assert(near(third.bounds.x, 188) && near(third.bounds.w, 22));
+}
+
+static void spanning_track_minimums() {
+  Element root = grid_tracks([
+    minmax(grid_auto(), grid_px(40)), fit_content(px(60)),
+    minmax(grid_auto(), fr(0.5f)), minmax(min_content(), fr(1.5f)),
+  ], [track(grid_px(28)), track(grid_px(12))]);
+  root.style.grid.column_gap = px(4);
+  Element intrinsic = grid_place(div(), grid_span(1, 1), grid_span(1, 2));
+  intrinsic.style.width = px(120);
+  Element flexible = grid_place(div(), grid_span(1, 1), grid_span(3, 2));
+  flexible.style.width = px(100);
+  Element first = grid_place(div(), grid_span(2, 1), grid_span(1, 1));
+  Element second = grid_place(div(), grid_span(2, 1), grid_span(2, 1));
+  Element third = grid_place(div(), grid_span(2, 1), grid_span(3, 1));
+  Element fourth = grid_place(div(), grid_span(2, 1), grid_span(4, 1));
+  children(root, [intrinsic, flexible, first, second, third, fourth]);
+
+  layout(root, bounds(0, 0, 210, 40), {});
+  assert(first.bounds.w == 40 && second.bounds.x == 44 && second.bounds.w == 76);
+  assert(third.bounds.x == 124 && third.bounds.w == 24 && fourth.bounds.x == 152 && fourth.bounds.w == 72);
+  LayoutPlan natural = layout_plan(root, root.children, -1, -1, true, true);
+  assert(natural.size.w == 224 && natural.size.h == 40);
+
+  layout(root, bounds(0, 0, 290, 40), {});
+  assert(third.bounds.x == 124 && third.bounds.w == 40.5f);
+  assert(fourth.bounds.x == 168.5f && fourth.bounds.w == 121.5f);
+}
+
+static void absolute_collapsed_grid_area() {
+  Element root = grid_tracks([minmax(grid_px(60), fr(1))], [track(grid_px(25))]);
+  root.style.grid.repeat_columns = GridRepeat::AutoFit;
+  root.style.grid.column_gap = px(10);
+  Element first = grid_place(div(), grid_span(1, 1), grid_span(2, 1));
+  Element last = grid_place(div(), grid_span(1, 1), grid_span(5, 1));
+  Element badge = grid_place(div(), grid_span(1, 1), grid_lines(3, 5));
+  badge.style.position = Position::Absolute;
+  badge.style.height = px(7);
+  badge.style.edges = Edges{ .left = px(0), .right = px(0), .top = px(0) };
+  children(root, [first, last, badge]);
+
+  layout(root, bounds(0, 0, 400, 60), {});
+  assert(first.bounds.x == 0 && first.bounds.w == 195 && last.bounds.x == 205);
+  assert(badge.bounds.x == 205 && badge.bounds.w == 0 && badge.bounds.h == 7);
+}
+
+static void grid_item_baselines() {
+  Element root = grid_tracks([track(grid_px(80)), track(grid_px(90))], []);
+  root.style.grid.align_items = GridAlign::Baseline;
+  Element small = label("Small", 13, Font::Regular, rgb(0));
+  Element large = label("Large", 27, Font::Regular, rgb(0));
+  small.style.margin.top = px(3);
+  children(root, [small, large]);
+
+  layout(root, bounds(0, 0, 200, 75), {});
+  assert(large.text_baseline > small.text_baseline && small.bounds.y > large.bounds.y);
+  assert(near(small.bounds.y + small.text_baseline, large.bounds.y + large.text_baseline));
+}
+
+static void intrinsic_tracks() {
+  string words = "short typography long enough to wrap";
+  Element root = grid_tracks([track(min_content()), track(max_content()), fit_content(px(90))], []);
+  root.style.gap = 3;
+  Element narrow = wrapped_label(words, 14, Font::Regular, rgb(0));
+  Element natural = wrapped_label(words, 14, Font::Regular, rgb(0));
+  Element capped = wrapped_label(words, 14, Font::Regular, rgb(0));
+  children(root, [narrow, natural, capped]);
+  layout(root, bounds(0, 0, 690, 200), {});
+  assert(near(narrow.bounds.w, text_width("typography", 14, Font::Regular)));
+  assert(near(natural.bounds.w, text_width(words, 14, Font::Regular)));
+  assert(near(capped.bounds.w, 90));
+  assert(narrow.text_lines.len > 1 && natural.text_lines.len == 1 && capped.text_lines.len > 1);
+  assert(capped.bounds.h == narrow.bounds.h && natural.bounds.h == narrow.bounds.h);
+}
+
+static void scrolling_intrinsic_rows() {
+  Element root = grid_tracks([track(fr(1)), track(fr(1))], []);
+  root.id = "wrapped-tracks";
+  root.style.overflow = Overflow::Scroll;
+  root.style.gap = 6;
+  root.style.padding.right = 8;
+  root.style.grid.auto_rows = [track(max_content())];
+  Element lead = wrapped_label("Cue destination and monitoring mix", 14, Font::Semibold, rgb(0));
+  lead.style.padding = inset(13, 8);
+  lead.style.min_height = 36;
+  Element beside = item_size(20, 28);
+  Element below = item_size(20, 36);
+  children(root, [lead, beside, below]);
+
+  layout(root, bounds(0, 0, 150, 86), {});
+  assert(lead.text_lines.len > 2 && near(lead.bounds.h, lead.text_layout_height + 16));
+  assert(near(below.bounds.y, lead.bounds.h + 6) && root.scroll_max > 0);
+  layout(root, bounds(0, 0, 150, 86), {"wrapped-tracks": 999.0f});
+  assert(near(root.scroll, root.scroll_max) && near(below.bounds.y + below.bounds.h, 86));
+
+  layout(root, bounds(0, 0, 900, 86), {"wrapped-tracks": 999.0f});
+  assert(lead.text_lines.len == 1 && near(lead.bounds.h, 36));
+  assert(near(below.bounds.y, 42) && root.scroll_max == 0 && root.scroll == 0);
+}
+
+static void wrapped_rows() {
+  Element first = grow(item_size(20, 10), 1);
+  first.style.basis = percent(40);
+  first.style.max_width = 46;
+  Element second = grow(item_size(40, 14), 1);
+  Element third = item_size(60, 6);
+  Element root = children(row(), [first, second, third]);
+  root.style.gap = 5;
+  root.style.wrap = FlexWrap::Wrap;
+  root.style.align = Align::Start;
+  root.style.justify = Justify::End;
+  root.style.align_lines = AlignLines::Between;
+  layout(root, bounds(0, 0, 100, 60), {});
+  assert(first.bounds.x == 0 && first.bounds.w == 46);
+  assert(second.bounds.x == 51 && second.bounds.w == 49);
+  assert(third.bounds.x == 40 && third.bounds.y == 54);
+}
+
+static void nested_wrap() {
+  Element first = item_size(45, 10);
+  Element second = item_size(45, 12);
+  Element third = item_size(45, 20);
+  Element wrapped = children(row(), [first, second, third]);
+  wrapped.style.gap = 5;
+  wrapped.style.wrap = FlexWrap::Wrap;
+  Element tracks = child(grid(1), wrapped);
+  Element after = item_size(5, 5);
+  Element root = children(div(), [tracks, after]);
+  layout(root, bounds(0, 0, 100, 90), {});
+  assert(wrapped.bounds.h == 37 && third.bounds.x == 0 && third.bounds.y == 17);
+  assert(after.bounds.y == 37);
+  layout(root, bounds(0, 0, 160, 90), {});
+  assert(wrapped.bounds.h == 20 && third.bounds.x == 100 && third.bounds.y == 0);
+  assert(after.bounds.y == 20);
+}
+
+static void reflow_text() {
+  string content = "The width of this line includes café and 東京.";
+  Element text = grow(wrapped_label(content, 15, Font::Regular, rgb(0)), 1);
+  text.style.basis = px(180);
+  text.style.padding = inset(5, 2);
+  Element pane = children(row(), [text, item_size(30, 10)]);
+  Element after = item_size(8, 8);
+  Element root = children(div(), [pane, after]);
+  layout(root, bounds(0, 0, 420, 160), {});
+  assert(text.text_lines.len == 1 && text.text_lines[0].text == content);
+  float wide_height = text.bounds.h;
+  assert(after.bounds.y == wide_height);
+  layout(root, bounds(0, 0, 125, 160), {});
+  assert(text.bounds.w == 95 && text.bounds.h > wide_height);
+  assert(text.text_lines.len > 1 && after.bounds.y == text.bounds.h);
+  assert(text.access.role == Role::Label && text.text == content);
+
+  Element multiline = wrapped_label("é\n\n東京", 15, Font::Regular, rgb(0));
+  layout(multiline, bounds(0, 0, 420, 160), {});
+  assert(multiline.text_lines.len == 3);
+  assert(multiline.text_lines[1].text == "" && multiline.text_lines[1].height > 0);
+}
+
+static void reversed_columns() {
+  Element first = item_size(20, 16);
+  Element second = item_size(16, 16);
+  Element third = item_size(30, 16);
+  Element columns = children(div(), [first, second, third]);
+  columns.style.height = px(38);
+  columns.style.gap = 5;
+  columns.style.wrap = FlexWrap::WrapReverse;
+  columns.style.align = Align::Start;
+  columns.style.align_lines = AlignLines::Start;
+  Element root = child(div(), columns);
+  root.style.align = Align::Start;
+  layout(root, bounds(0, 0, 100, 80), {});
+  assert(columns.bounds.w == 55);
+  assert(first.bounds.x == 35 && first.bounds.y == 0);
+  assert(second.bounds.x == 39 && second.bounds.y == 21);
+  assert(third.bounds.x == 0 && third.bounds.y == 0);
+}
+
+static void flex_alignment() {
+  Element first = item_size(20, 15);
+  Element second = item_size(25, 15);
+  Element root = children(row(), [first, second]);
+  root.style.reverse = true;
+  root.style.justify = Justify::Evenly;
+  root.style.column_gap = px(7);
+  root.style.align = Align::Start;
+  second.style.align_self = AlignSelf::End;
+  layout(root, bounds(0, 0, 112, 50), {});
+  assert(first.bounds.x == 72 && first.bounds.y == 0);
+  assert(second.bounds.x == 20 && second.bounds.y == 35);
+  root.style.justify = Justify::PhysicalStart;
+  layout(root, bounds(0, 0, 112, 50), {});
+  assert(first.bounds.x == 32 && second.bounds.x == 0);
+
+  root.style.reverse = false;
+  root.style.justify = Justify::Start;
+  first.style.margin = Edges{ .left = px(5) };
+  second.style.margin = Edges{ .left = auto_margin(), .right = percent(10) };
+  layout(root, bounds(0, 0, 100, 50), {});
+  assert(first.bounds.x == 5 && second.bounds.x == 65);
+
+  Element trio = children(row(), [item_size(18, 10), item_size(18, 10), item_size(18, 10)]);
+  trio.style.wrap = FlexWrap::Wrap;
+  trio.style.align_lines = AlignLines::Start;
+  trio.style.column_gap = px(3);
+  trio.style.row_gap = px(11);
+  layout(trio, bounds(0, 0, 48, 60), {});
+  assert(trio.children[1].bounds.x == 21 && trio.children[2].bounds.y == 21);
+
+  Element ratio = div();
+  ratio.style.width = px(60);
+  ratio.style.aspect_ratio = 2;
+  ratio.style.align_self = AlignSelf::Start;
+  Element box = child(row(), ratio);
+  layout(box, bounds(0, 0, 120, 80), {});
+  assert(ratio.bounds.w == 60 && ratio.bounds.h == 30);
+
+  Element a = label("Small", 12, Font::Regular, rgb(0));
+  a.style.padding.top = 4;
+  Element b = rich_label([span("Bigger", 28, Font::Semibold, rgb(0)), span(" text", 14, Font::Mono, rgb(0))]);
+  Element baseline = children(row(), [a, b]);
+  baseline.style.align = Align::Baseline;
+  layout(baseline, bounds(0, 0, 350, 70), {});
+  assert(a.text_baseline > 0 && b.text_baseline > a.text_baseline);
+  assert(a.bounds.y > b.bounds.y);
+  assert(near(a.bounds.y + a.text_baseline, b.bounds.y + b.text_baseline));
+}
+
+static void reverse_scroll() {
+  Element root = div();
+  root.id = "reverse";
+  root.style.reverse = true;
+  root.style.overflow = Overflow::Scroll;
+  root.style.row_gap = px(5);
+  Element first = item_size(40, 20);
+  Element second = item_size(40, 20);
+  first.style.shrink = 1;
+  second.style.shrink = 1;
+  children(root, [first, second]);
+  layout(root, bounds(0, 0, 40, 30), {});
+  assert(root.scroll_max == 15 && first.bounds.y == 10 && second.bounds.y == -15);
+  layout(root, bounds(0, 0, 40, 30), {"reverse": 99.0f});
+  assert(root.scroll == 15 && first.bounds.y == 25 && second.bounds.y == 0);
+}
+
+static void block_flow() {
+  Element root = block();
+  root.style.padding = inset(10, 5);
+  Element lead = item_size(80, 20);
+  lead.style.margin = Edges{
+    .top = px(3), .bottom = px(14), .left = auto_margin(), .right = auto_margin(),
+  };
+  Element nested = block();
+  nested.style.margin = Edges{ .top = px(7), .bottom = px(5) };
+  Element line = div();
+  line.style.height = px(18);
+  line.style.margin = Edges{ .top = px(22), .bottom = px(13) };
+  child(nested, line);
+  Element tail = div();
+  tail.style.height = px(12);
+  tail.style.margin.top = px(4);
+  Element badge = item_size(10, 9);
+  badge.style.position = Position::Absolute;
+  badge.style.edges = Edges{ .top = px(10), .right = px(5) };
+  children(root, [badge, lead, nested, tail]);
+  layout(root, bounds(0, 0, 240, 150), {});
+  assert(lead.bounds.x == 80 && lead.bounds.y == 8 && lead.bounds.w == 80);
+  assert(nested.bounds.x == 10 && nested.bounds.w == 220 && nested.bounds.y == 50);
+  assert(line.bounds.x == 10 && line.bounds.w == 220 && line.bounds.y == 50);
+  assert(tail.bounds.y == 81);
+  assert(badge.bounds.x == 225 && badge.bounds.y == 10);
+
+  nested.style.padding.top = 2;
+  layout(root, bounds(0, 0, 240, 150), {});
+  assert(nested.bounds.y == 42 && line.bounds.y == 66 && tail.bounds.y == 97);
+}
+
+static void block_alignment() {
+  Element root = block();
+  root.style.padding = inset(10, 5);
+  root.style.align_lines = AlignLines::Center;
+  Element first = item_size(30, 12);
+  first.style.margin.bottom = px(14);
+  Element empty = block();
+  empty.style.margin.top = px(20);
+  empty.style.margin.bottom = px(-6);
+  Element tail = item_size(30, 8);
+  tail.style.margin.top = px(9);
+  tail.style.edges.top = px(3);
+  Element badge = item_size(20, 10);
+  badge.style.position = Position::Absolute;
+  badge.style.align_self = AlignSelf::Center;
+  badge.style.edges.left = percent(10);
+  badge.style.edges.right = percent(10);
+  children(root, [first, empty, badge, tail]);
+
+  layout(root, bounds(0, 0, 120, 100), {});
+  assert(first.bounds.y == 33 && empty.bounds.y == 65 && tail.bounds.y == 62);
+  assert(badge.bounds.x == 50 && badge.bounds.y == 60);
+}
+
+static void block_scroll() {
+  Element root = block();
+  root.id = "outer-block";
+  root.style.overflow = Overflow::Scroll;
+  Element first = item_size(40, 20);
+  first.style.margin.bottom = px(5);
+  Element inner = block();
+  inner.id = "inner-block";
+  inner.style.height = px(30);
+  inner.style.overflow = Overflow::Scroll;
+  Element clipped = div();
+  clipped.style.height = px(60);
+  child(inner, clipped);
+  children(root, [first, inner]);
+  layout(root, bounds(0, 0, 100, 30), {"outer-block": 40.0f, "inner-block": 35.0f});
+  assert(root.scroll_max == 25 && root.scroll == 25 && inner.bounds.y == 0);
+  assert(inner.scroll_max == 30 && inner.scroll == 30 && clipped.bounds.y == -30);
+  assert(clipped.clip.y == 0 && clipped.clip.h == 30);
+}
+
+static void nested_baselines() {
+  Element big = label("Reference", 28, Font::Regular, rgb(0));
+  Element text = wrapped_label("Line wraps through two block containers", 13, Font::Regular, rgb(0));
+  text.style.width = px(100);
+  text.style.padding.top = 2;
+  text.style.margin.top = px(3);
+  Element inner = child(block(), text);
+  inner.style.padding.top = 6;
+  Element middle = child(block(), inner);
+  middle.style.padding.top = 4;
+  Element lower = label("Second grid row", 13, Font::Regular, rgb(0));
+  grid_place(lower, grid_span(2, 1), grid_span(1, 1));
+  grid_place(middle, grid_span(1, 1), grid_span(1, 1));
+  Element grid_box = children(grid(1), [lower, middle]);
+  grid_box.style.padding.top = 5;
+  Element flex_box = child(div(), grid_box);
+  flex_box.style.padding.top = 2;
+  Element root = children(row(), [big, flex_box]);
+  root.style.align = Align::Baseline;
+  layout(root, bounds(0, 0, 400, 150), {});
+  assert(text.text_lines.len > 1);
+  float baseline = mxp_text_baseline(text.text_lines[0].text, 13, (int)Font::Regular);
+  assert(near(big.bounds.y + big.text_baseline, text.bounds.y + text.style.padding.top + baseline));
+}
+
+static void positioned() {
+  Element first = item_size(30, 10);
+  first.style.edges.left = percent(10);
+  Element second = item_size(30, 15);
+  Element tag = item_size(40, 10);
+  tag.style.width = Length{ .unit = Unit::Auto };
+  tag.style.position = Position::Absolute;
+  tag.style.edges = Edges{ .left = percent(20), .right = px(10), .bottom = px(5) };
+  Element tracks = children(grid(2), [first, tag, second]);
+  tracks.style.padding = inset(10, 10);
+  tracks.style.gap = 4;
+  Element root = child(div(), tracks);
+  layout(root, bounds(0, 0, 100, 85), {});
+  assert(tracks.bounds.h == 35);
+  assert(first.bounds.x == 18 && second.bounds.x == 52 && second.bounds.y == 10);
+  assert(tag.bounds.x == 20 && tag.bounds.y == 20 && tag.bounds.w == 70);
+}
+
+ref struct Choice { int value; }
+
+static void positioned_input() {
+  Choice choice = Choice{ .value = 0 };
+  Window window = test_window(100, 70, (Window window) => {
+    (void)window;
+    Element base = item_size(60, 35);
+    base.id = "base";
+    base.on_click = () => { choice.value = 1; };
+    Element badge = item_size(20, 20);
+    badge.id = "badge";
+    badge.style.position = Position::Absolute;
+    badge.style.edges = Edges{ .left = px(13), .top = px(8) };
+    badge.on_click = () => { choice.value = 2; };
+    return children(div(), [base, badge]);
+  })!;
+  Point at = Point{ .x = 15, .y = 10 };
+  test_dispatch(window, Event{ .kind = EventKind::Down, .at = at, .key = 1 });
+  test_dispatch(window, Event{ .kind = EventKind::Up, .at = at, .key = 1 });
+  assert(choice.value == 2);
+}
+
+static void wrapped_scroll() {
+  Window window = test_window(40, 20, (Window window) => {
+    (void)window;
+    Element pane = row();
+    pane.id = "wrapped";
+    pane.style.gap = 5;
+    pane.style.wrap = FlexWrap::WrapReverse;
+    pane.style.overflow = Overflow::Scroll;
+    for i in 0..3 {
+      Element item = item_size(35, 15);
+      item.id = "item\(i)";
+      item.focusable = true;
+      child(pane, item);
+    }
+    return pane;
+  })!;
+  assert(window.root.scroll_max == 35);
+  assert(window.root.children[0].bounds.y == 5 && window.root.children[2].bounds.y == -35);
+  focus(window, "item2");
+  test_dispatch(window, Event{ .kind = EventKind::Move, .at = Point{ .x = 1, .y = 1 } });
+  assert(window.root.scroll == 35 && window.root.children[2].bounds.y == 0);
+  test_dispatch(window, Event{
+    .kind = EventKind::Scroll, .at = Point{ .x = 1, .y = 1 }, .delta = Point{ .y = 35 }
+  });
+  assert(window.root.scroll == 0 && window.root.children[0].bounds.y == 5);
+}
+
+static void scroll() {
+  Element root = div();
+  root.id = "viewport";
+  root.style.overflow = Overflow::Scroll;
+  Element first = item_size(100, 50);
+  Element second = item_size(100, 50);
+  children(root, [first, second]);
+  layout(root, bounds(0, 0, 100, 30), {"viewport": 200.0f});
+  assert(root.scroll == 70 && root.scroll_max == 70);
+  assert(first.bounds.y == -70 && second.bounds.y == -20);
+  assert(second.clip.h == 30);
+
+  Window window = Window{ .scrolls = {"channels": 500.0f} };
+  Element virtual = virtual_list(window, "channels", 100, 10, 30,
+    (int index) => label("\(index)", 10, Font::Regular, rgb(0)));
+  layout(virtual, bounds(0, 0, 100, 30), window.scrolls);
+  assert(virtual.scroll_max == 970 && virtual.scroll == 500);
+  assert(virtual.children.len < 10);
+  assert(virtual.children[1].text == "49");
+}
+
+void main() {
+  flex();
+  fractional_flex();
+  tracks();
+  explicit_tracks();
+  auto_placement();
+  dense_columns_with_implicit_rows();
+  responsive_tracks();
+  fractional_track_minimums();
+  spanning_track_minimums();
+  absolute_collapsed_grid_area();
+  grid_item_baselines();
+  intrinsic_tracks();
+  scrolling_intrinsic_rows();
+  wrapped_rows();
+  nested_wrap();
+  reflow_text();
+  reversed_columns();
+  flex_alignment();
+  reverse_scroll();
+  block_flow();
+  block_alignment();
+  block_scroll();
+  nested_baselines();
+  positioned();
+  positioned_input();
+  wrapped_scroll();
+  scroll();
+}

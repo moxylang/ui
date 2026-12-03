@@ -1,0 +1,68 @@
+namespace ui {
+  struct DeferredDraw {
+    Element element;
+    Element[] parents;
+    float opacity;
+    int index;
+  }
+
+  Element deferred(Element element, int priority) {
+    element.deferred = true;
+    element.deferred_clip = false;
+    element.deferred_priority = priority;
+    return element;
+  }
+
+  Element deferred_with_clip(Element element, int priority) {
+    deferred(element, priority);
+    element.deferred_clip = true;
+    return element;
+  }
+
+  static void collect_deferred(Element element, Element[] *parents, float opacity,
+    DeferredDraw[] *draws) {
+    if (element == null || element.anchor_hidden || element.focus_only ||
+        element.style.opacity <= 0) return;
+    if (element.deferred) {
+      int at = (*draws).len;
+      while (at > 0 && (*draws)[at - 1].element.deferred_priority > element.deferred_priority) at--;
+      (*draws).insert(at, DeferredDraw{ .element = element, .parents = *parents, .opacity = opacity,
+        .index = (*draws).len });
+    }
+    (*parents).push(element);
+    float inherited = opacity * clamp(element.style.opacity, 0, 1);
+    for child in element.children { collect_deferred(child, parents, inherited, draws); }
+    (*parents).pop();
+  }
+
+  static DeferredDraw[] deferred_draws(Element root) {
+    DeferredDraw[] draws = [];
+    Element[] parents = [];
+    collect_deferred(root, &parents, 1, &draws);
+    return draws;
+  }
+
+  static Element[] deferred_hit_path(DeferredDraw[] draws, Point at) {
+    for (int i = draws.len - 1; i >= 0; i--) {
+      DeferredDraw draw = draws[i];
+      Element[] path = hit_path(draw.element, at);
+      if (path.len == 0) continue;
+      for (int j = draw.parents.len - 1; j >= 0; j--) { path.push(draw.parents[j]); }
+      return path;
+    }
+    return [];
+  }
+
+  static Element[] scene_hit_path(Window window, Point at) {
+    Element[] path = deferred_hit_path(window.deferred_draws, at);
+    if (path.len) return path;
+    Element tree = window.scene_root;
+    return tree != null && !tree.deferred ? hit_path(tree, at) : [];
+  }
+
+  static Element[] window_hit_path(Window window, Point at) {
+    if (window.prompt != null) return hit_path(window.root, at);
+    Element[] layer = tooltip_hit_path(window.tooltip, at);
+    return layer.len ? layer : scene_hit_path(window, at);
+  }
+}

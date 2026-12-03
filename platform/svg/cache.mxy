@@ -1,0 +1,239 @@
+#include <stdint.h>
+#include <string.h>
+#include <math.h>
+#include "../../src/workerthreads.mxy"
+
+enum AssetKind { Bitmap, Document, Raster }
+enum AssetStatus { Missing, Loading, Ready, Failed, Resizing }
+
+struct AssetRequest {
+  AssetKind kind;
+  const char *name;
+  const void *source;
+  uint32_t width;
+  uint32_t height;
+  int fit;
+  float viewport[2];
+}
+
+struct AssetCodec {
+  const void *(*decode)(const AssetRequest *, uint64_t);
+  void (*retain_source)(const void *);
+  void (*release_source)(const void *);
+  int (*source_parsed)(const void *);
+  int (*source_is_file)(const void *, const char *);
+  size_t (*source_bytes)(const void *);
+  void (*retain_asset)(const void *);
+  void (*release_asset)(const void *);
+  size_t (*asset_bytes)(const void *);
+  void (*wake)(void);
+}
+
+struct AssetLookup {
+  AssetStatus status;
+  uint64_t ticket;
+  const void *asset;
+}
+
+ref struct AssetEntry {
+  AssetRequest request;
+  string name;
+  const AssetCodec *codec;
+  uint64_t id;
+  AssetStatus status;
+  bool tracked;
+  const void *asset;
+}
+
+static const int asset_queue_limit = 64;
+static const int asset_cache_limit = 64;
+static const size_t asset_cache_bytes = 128 * 1024 * 1024;
+static pthread_mutex_t asset_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t asset_changed = PTHREAD_COND_INITIALIZER;
+static bool asset_workers;
+static uint64_t asset_sequence;
+static AssetEntry[] asset_pending;
+static AssetEntry[] asset_entries;
+
+static AssetEntry asset_touch(long index) {
+  if (index == asset_entries.len - 1) return asset_entries[index];
+  AssetEntry entry = asset_entries.remove(index);
+  asset_entries.push(entry);
+  return entry;
+}
+
+static bool asset_same_viewport(AssetRequest *a, const AssetRequest *b) {
+  return a->fit == b->fit && a->viewport[0] == b->viewport[0] && a->viewport[1] == b->viewport[1];
+}
+
+static bool asset_same_request(AssetRequest *a, const AssetRequest *b) {
+  if (a->kind != b->kind) return false;
+  if (a->kind == AssetKind::Bitmap) return strcmp(a->name, b->name) == 0;
+  if (a->source != b->source) return false;
+  return a->kind == AssetKind::Document ||
+    (a->width == b->width && a->height == b->height && asset_same_viewport(a, b));
+}
+
+static bool asset_matches_file(AssetEntry entry, const char *name) {
+  return entry.request.kind == AssetKind::Bitmap ? strcmp(entry.request.name, name) == 0
+    : entry.codec->source_is_file(entry.request.source, name) != 0;
+}
+
+static void asset_release_entry(AssetEntry entry) {
+  if (entry.request.source != null) entry.codec->release_source(entry.request.source);
+  if (entry.asset != null) entry.codec->release_asset(entry.asset);
+}
+
+static void asset_remove(long index) {
+  AssetEntry entry = asset_entries.remove(index);
+  entry.tracked = false;
+  // a worker still owns the codec handles while an invalidated request is in flight
+  if (entry.status != AssetStatus::Loading) asset_release_entry(entry);
+}
+
+static void asset_prune() {
+  size_t remaining = asset_cache_bytes;
+  int settled = 0;
+  for (long i = asset_entries.len - 1; i >= 0; i--) {
+    AssetEntry entry = asset_entries[i];
+    if (entry.status == AssetStatus::Loading) continue;
+    size_t source = entry.request.source != null
+      ? entry.codec->source_bytes(entry.request.source) : (size_t)entry.name.len;
+    size_t decoded = entry.asset != null ? entry.codec->asset_bytes(entry.asset) : 0;
+    settled++;
+    if (settled > asset_cache_limit || source > remaining || decoded > remaining - source) {
+      remaining = 0;
+      asset_remove(i);
+    } else remaining -= source + decoded;
+  }
+}
+
+static void *asset_worker(void *argument) {
+  (void)argument;
+  while (true) {
+    pthread_mutex_lock(&asset_lock);
+    while (asset_pending.len == 0) pthread_cond_wait(&asset_changed, &asset_lock);
+    AssetEntry entry = asset_pending.remove(0);
+    pthread_mutex_unlock(&asset_lock);
+
+    const AssetCodec *codec = entry.codec;
+    const void *decoded = codec->decode(&entry.request, entry.id);
+    pthread_mutex_lock(&asset_lock);
+    entry.asset = decoded;
+    if (entry.tracked) {
+      entry.status = decoded == null ? AssetStatus::Failed : AssetStatus::Ready;
+      asset_touch(asset_entries.index_of(entry));
+      asset_prune();
+    } else asset_release_entry(entry);
+    pthread_mutex_unlock(&asset_lock);
+    // a completion frees capacity even when the request was forgotten
+    codec->wake();
+  }
+  return null;
+}
+
+static bool asset_deferred(const AssetRequest *request, const AssetCodec *codec) {
+  if (request->kind == AssetKind::Bitmap) return false;
+  int parsed = codec->source_parsed(request->source);
+  if (request->kind == AssetKind::Document && parsed) return false;
+  int limit = parsed ? 2 : 1;
+  for entry in asset_entries {
+    if (entry.status != AssetStatus::Loading || entry.request.source != request->source) continue;
+    if (entry.request.kind == AssetKind::Raster || (!parsed && entry.request.kind == AssetKind::Document)) {
+      limit--;
+      if (limit == 0) return true;
+    }
+  }
+  return false;
+}
+
+static AssetLookup asset_schedule(const AssetRequest *request, const AssetCodec *codec) {
+  if (asset_pending.len >= asset_queue_limit || asset_deferred(request, codec))
+    return AssetLookup{ .status = AssetStatus::Loading };
+  if (!asset_workers) asset_workers = start_detached_workers(2, asset_worker);
+  if (!asset_workers) return AssetLookup{ .status = AssetStatus::Failed };
+  string name = request->kind == AssetKind::Bitmap ? string(request->name) : null;
+  AssetEntry entry = AssetEntry{ .request = *request, .name = name, .codec = codec,
+    .id = ++asset_sequence, .status = AssetStatus::Loading, .tracked = true };
+  entry.request.name = entry.name;
+  if (request->source != null) codec->retain_source(request->source);
+  asset_entries.push(entry);
+  asset_pending.push(entry);
+  pthread_cond_signal(&asset_changed);
+  return AssetLookup{ .status = AssetStatus::Loading, .ticket = entry.id };
+}
+
+static const void *asset_nearby(const AssetRequest *request) {
+  double area = (double)request->width * request->height;
+  double best = INFINITY;
+  long index = -1;
+  for (long i = asset_entries.len - 1; i >= 0; i--) {
+    AssetEntry entry = asset_entries[i];
+    AssetRequest *candidate = &entry.request;
+    if (entry.status != AssetStatus::Ready || candidate->kind != AssetKind::Raster ||
+        candidate->source != request->source || !asset_same_viewport(candidate, request)) continue;
+    double ratio = ((double)candidate->width * request->height) / ((double)request->width * candidate->height);
+    if (request->fit != 0 && (ratio < 0.89 || ratio > 1.12)) continue;
+    double distance = 2 * fabs(log(ratio)) + fabs(log((double)candidate->width * candidate->height / area));
+    if (distance < best) {
+      index = i;
+      best = distance;
+    }
+  }
+  if (index < 0) return null;
+  AssetEntry entry = asset_touch(index);
+  entry.codec->retain_asset(entry.asset);
+  return entry.asset;
+}
+
+static AssetLookup asset_lookup(const AssetRequest *request, const AssetCodec *codec, bool schedule) {
+  for (long i = asset_entries.len - 1; i >= 0; i--) {
+    AssetEntry entry = asset_entries[i];
+    if (!asset_same_request(&entry.request, request)) continue;
+    asset_touch(i);
+    if (entry.asset != null) entry.codec->retain_asset(entry.asset);
+    return AssetLookup{ .status = entry.status,
+      .ticket = entry.status == AssetStatus::Loading ? entry.id : 0, .asset = entry.asset };
+  }
+  return schedule ? asset_schedule(request, codec) : AssetLookup{ .status = AssetStatus::Missing };
+}
+
+void mx_asset_cache_lookup(const AssetRequest *request, const AssetCodec *codec, int schedule,
+  AssetLookup *result) {
+  pthread_mutex_lock(&asset_lock);
+  defer pthread_mutex_unlock(&asset_lock);
+  *result = asset_lookup(request, codec, schedule != 0);
+  if (result->status == AssetStatus::Loading && request->kind == AssetKind::Raster) {
+    result->asset = asset_nearby(request);
+    if (result->asset != null) result->status = AssetStatus::Resizing;
+  }
+}
+
+int mx_asset_cache_status(const char *name) {
+  pthread_mutex_lock(&asset_lock);
+  defer pthread_mutex_unlock(&asset_lock);
+  for (long i = asset_entries.len - 1; i >= 0; i--) {
+    AssetEntry entry = asset_entries[i];
+    if (entry.request.kind != AssetKind::Raster && asset_matches_file(entry, name))
+      return entry.status;
+  }
+  return AssetStatus::Missing;
+}
+
+int mx_asset_ticket_status(uint64_t ticket) {
+  if (ticket == 0) return AssetStatus::Missing;
+  pthread_mutex_lock(&asset_lock);
+  defer pthread_mutex_unlock(&asset_lock);
+  for entry in asset_entries {
+    if (entry.id == ticket) return entry.status;
+  }
+  return AssetStatus::Missing;
+}
+
+void mx_asset_cache_forget(const char *name) {
+  pthread_mutex_lock(&asset_lock);
+  defer pthread_mutex_unlock(&asset_lock);
+  for (long i = asset_entries.len - 1; i >= 0; i--) {
+    if (asset_matches_file(asset_entries[i], name)) asset_remove(i);
+  }
+}

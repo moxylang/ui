@@ -1,0 +1,170 @@
+#include <float.h>
+#include <math.h>
+
+namespace ui {
+  enum StrokeCap { Butt, Round, Square }
+  enum StrokeJoin { Miter, MiterClip, Round, Bevel }
+
+  struct PathStroke {
+    float width;
+    StrokeCap cap;
+    StrokeJoin join;
+    float miter_limit;
+    float[] dashes;
+    float dash_offset;
+  }
+}
+
+#include "strokegeometry.mxy"
+
+namespace ui {
+  struct StrokeDash {
+    size_t count;
+    size_t index;
+    double cycle;
+    double remaining;
+  }
+
+  struct StrokeSpan {
+    double start;
+    double end;
+  }
+
+  static StrokeDash stroke_dash(PathStroke style) {
+    if (!style.dashes.len || !isfinite(style.dash_offset)) return StrokeDash{};
+    double length = 0;
+    for dash in style.dashes {
+      if (!(dash >= 0) || !isfinite(dash)) return StrokeDash{};
+      length += dash;
+    }
+    size_t count = style.dashes.len;
+    if (count % 2) {
+      count *= 2;
+      length *= 2;
+    }
+    if (!(length > 0 && length <= FLT_MAX)) return StrokeDash{};
+    double offset = fmod(style.dash_offset, length);
+    if (offset < 0) offset += length;
+    for i in 0..count {
+      double dash = style.dashes[i % style.dashes.len];
+      if (offset < dash || (offset == 0 && dash == 0)) {
+        return StrokeDash{count, (size_t)i, length, dash - offset};
+      }
+      offset -= dash;
+    }
+    return StrokeDash{count, 0, length, style.dashes[0]};
+  }
+
+  static size_t stroke_segment(StrokeSample[] samples, double distance) {
+    size_t left = 1, right = samples.len - 1;
+    while (left < right) {
+      size_t mid = left + (right - left) / 2;
+      if (samples[mid].distance <= distance) left = mid + 1;
+      else right = mid;
+    }
+    return left;
+  }
+
+  static Point stroke_point(StrokeSample[] samples, size_t segment, double distance) {
+    StrokeSample first = samples[segment - 1], last = samples[segment];
+    if (distance == first.distance) return first.at;
+    if (distance == last.distance) return last.at;
+    return stroke_between(first.at, last.at,
+      (distance - first.distance) / (last.distance - first.distance));
+  }
+
+  static void stroke_span(StrokeSample[] *run, StrokeSample[] samples, StrokeSpan span) {
+    size_t segment = stroke_segment(samples, span.start);
+    add_stroke_sample(run, stroke_point(samples, segment, span.start), true);
+    while (samples[segment].distance < span.end) {
+      StrokeSample sample = samples[segment++];
+      add_stroke_sample(run, sample.at, sample.corner);
+    }
+    add_stroke_sample(run, stroke_point(samples, segment, span.end), true);
+  }
+
+  static void stroke_dot(Path result, StrokeSample[] samples, double distance, PathStroke style) {
+    if (style.cap == StrokeCap::Butt) return;
+    size_t segment = stroke_segment(samples, distance);
+    Point first = samples[segment - 1].at, last = samples[segment].at;
+    Point at = stroke_point(samples, segment, distance);
+    StrokeVector forward = stroke_direction(first, last, stroke_length(first, last));
+    StrokeVector backward = {-forward.x, -forward.y};
+    move_to(result, stroke_offset(at, stroke_right(forward), style.width * 0.5, forward,
+      style.cap == StrokeCap::Square ? style.width * 0.5 : 0));
+    stroke_cap(result, at, forward, style);
+    stroke_cap(result, at, backward, style);
+    close_path(result);
+  }
+
+  static void outline_dashed_stroke(Path result, StrokeSample[] samples, PathStroke style,
+    StrokeDash dash, bool closed) {
+    double end = samples[samples.len - 1].distance;
+    StrokeSpan[] spans = [];
+    double at = 0;
+    while (at < end) {
+      double next = fmin(end, at + dash.remaining);
+      if (dash.index % 2 == 0) spans.push(StrokeSpan{at, next});
+      at = next;
+      dash.index = (dash.index + 1) % dash.count;
+      dash.remaining = style.dashes[dash.index % style.dashes.len];
+    }
+    if (!spans.len) return;
+    size_t first = 0, last = spans.len - 1;
+    if (closed && spans[0].start == 0 && spans[last].end == end &&
+        spans[0].end > 0 && spans[last].start < end) {
+      if (last == 0) {
+        outline_stroke(result, samples, style, true);
+        return;
+      }
+      // The same painted dash crosses the seam. Stroke it with a join at the original start.
+      StrokeSample[] wrapped = [];
+      stroke_span(&wrapped, samples, spans[last]);
+      stroke_span(&wrapped, samples, spans[0]);
+      outline_stroke(result, wrapped, style, false);
+      first++;
+      last--;
+    }
+    for i in first..(last + 1) {
+      StrokeSpan span = spans[i];
+      if (span.start == span.end) {
+        stroke_dot(result, samples, span.start, style);
+      } else {
+        StrokeSample[] run = [];
+        stroke_span(&run, samples, span);
+        outline_stroke(result, run, style, false);
+      }
+    }
+  }
+
+  Path stroke_path(Path source, PathStroke style) {
+    Path result = path();
+    if (!source || !source.moved || !isfinite(style.width) || style.width <= 0) return result;
+    if (!isfinite(style.miter_limit) || style.miter_limit < 1) style.miter_limit = 4;
+    if (style.join < StrokeJoin::Miter || style.join > StrokeJoin::Bevel) style.join = StrokeJoin::Miter;
+    StrokeDash dash = stroke_dash(style);
+    double tolerance = fmin(0.0625, fmax(0.002, style.width / 16.0));
+    double estimated_dashes = 0;
+    for i in 0..source.contours.len {
+      StrokeSample[] samples = [];
+      if (!sample_stroke_contour(&samples, source, i, tolerance)) return path();
+      if (samples.len < 2) continue;
+      bool closed = source.contours[i].closed;
+      if (!dash.count) {
+        outline_stroke(result, samples, style, closed);
+        continue;
+      }
+      // Keep very small dash lengths from creating unbounded geometry for long paths.
+      estimated_dashes += samples[samples.len - 1].distance * (dash.count / 2) / dash.cycle;
+      if (estimated_dashes > 1000000) return path();
+      outline_dashed_stroke(result, samples, style, dash, closed);
+    }
+    result.winding_antialias = true;
+    return result;
+  }
+
+  void paint_stroked_path(Canvas frame, Path source, Point origin, Paint paint, PathStroke style) {
+    if (!frame.native || frame.opacity <= 0 || frame.clip.w <= 0 || frame.clip.h <= 0) return;
+    paint_path(frame, stroke_path(source, style), origin, paint, FillRule::NonZero);
+  }
+}

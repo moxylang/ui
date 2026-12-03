@@ -1,0 +1,131 @@
+namespace ui {
+  enum BackgroundStatus { BackgroundPending, BackgroundCompleted, BackgroundCancelled }
+
+  ref struct BackgroundTask {
+    uint64_t id;
+    weak Window window;
+    bool window_owned;
+    BackgroundStatus status;
+  }
+
+  ref struct BackgroundWork {
+    fn() -> fn(App, Window?) compute;
+    fn(App, Window?) complete;
+  }
+
+  static void compute_background(BackgroundWork work) {
+    work.complete = work.compute();
+    work.compute = null;
+  }
+}
+
+#include "backgroundqueue.mxy"
+
+namespace ui {
+  static uint64_t background_sequence;
+  static map[uint64_t, BackgroundTask] background_tasks;
+
+  static BackgroundTask? schedule_background(App? app, Window? window,
+      fn() -> fn(App, Window?) compute) {
+    if (app == null || app != running || app.stopping || app.quit_requested) return null;
+    HeadlessRuntime? host = app.headless;
+    if (host == null && !app.work_notifications) return null;
+    uint64_t id = ++background_sequence;
+    BackgroundWork work = BackgroundWork{ .compute = compute };
+    if (host != null) {
+      if (background_tasks.len >= background_capacity) return null;
+      host.jobs.push(TestWork{ .id = id, .work = work });
+    } else if (!background_submit(id, work)) return null;
+    BackgroundTask task = BackgroundTask{ .id = id, .window = window,
+      .window_owned = window != null, .status = BackgroundStatus::BackgroundPending };
+    background_tasks[id] = task;
+    return task;
+  }
+
+  BackgroundTask? spawn_background(App? app, fn() -> fn(App) compute) {
+    if (compute == null) return null;
+    return schedule_background(app, null, () => {
+      fn(App) complete = compute();
+      if (complete == null) return null;
+      return (App live, Window? window) => {
+        // an optional can't be cast to void, so compare it to mark it used
+        (void)(window == null);
+        complete(live);
+      };
+    });
+  }
+
+  BackgroundTask? spawn_background_for(Window? window, fn() -> fn(Window) compute) {
+    if (window == null || window.closed || compute == null) return null;
+    return schedule_background(window.app, window, () => {
+      fn(Window) complete = compute();
+      if (complete == null) return null;
+      return (App app, Window? live) => {
+        (void)app;
+        if (live != null) complete(live);
+      };
+    });
+  }
+
+  BackgroundStatus background_status(BackgroundTask? task) {
+    return task == null ? BackgroundStatus::BackgroundCancelled : task.status;
+  }
+
+  bool cancel_background(BackgroundTask? task) {
+    if (task == null || background_status(task) != BackgroundStatus::BackgroundPending ||
+        !background_tasks.has(task.id) || background_tasks[task.id] != task) return false;
+    task.status = BackgroundStatus::BackgroundCancelled;
+    background_tasks.remove(task.id);
+    HeadlessRuntime? host = running_headless();
+    if (host != null) remove_test_work(host, task.id);
+    else background_remove(task.id);
+    return true;
+  }
+
+  static void finish_background(uint64_t id, BackgroundWork work) {
+    BackgroundTask? task = background_tasks.has(id) ? background_tasks[id] : null;
+    if (task == null) return;
+    background_tasks.remove(id);
+    Window? window = task.window;
+    if (task.window_owned && (window == null || window.closed)) {
+      task.status = BackgroundStatus::BackgroundCancelled;
+      return;
+    }
+    task.status = BackgroundStatus::BackgroundCompleted;
+    App? app = running;
+    fn(App, Window?) complete = work.complete;
+    if (app == null || complete == null) return;
+    batch_entities(app, () => complete(app, window));
+  }
+
+  static void dispatch_background() {
+    App? app = running;
+    for i in 0..16 {
+      if (app == null || app.stopping || app.quit_requested) return;
+      BackgroundJob? job = background_take();
+      if (job == null) return;
+      finish_background(job.id, job.work);
+    }
+    mxp_wake();
+  }
+
+  static void cancel_window_background(Window window) {
+    map[uint64_t, BackgroundTask] snapshot = background_tasks;
+    for id, task in snapshot {
+      (void)id;
+      if (task.window == window) cancel_background(task);
+    }
+  }
+
+  static void clear_background() {
+    map[uint64_t, BackgroundTask] snapshot = background_tasks;
+    background_tasks = null;
+    HeadlessRuntime? host = running_headless();
+    bool headless = host != null;
+    if (host != null) host.jobs = null;
+    for id, task in snapshot {
+      task.status = BackgroundStatus::BackgroundCancelled;
+      if (!headless) background_remove(id);
+    }
+  }
+}

@@ -1,0 +1,29 @@
+namespace ui {
+  enum TextRenderingMode { DefaultTextRendering, GrayscaleTextRendering, SubpixelTextRendering }
+
+  TextRenderingMode text_rendering_mode(App? app) {
+    return app != null ? app.text_rendering : TextRenderingMode::DefaultTextRendering;
+  }
+
+  bool supports_subpixel_text(Window? window) {
+    return window != null && !window.closed && window.token != 0 &&
+      window.background == OpaqueBackground && mxp_subpixel_text_supported(window.token) != 0;
+  }
+
+  TextRenderingMode window_text_rendering_mode(Window? window) {
+    if (window == null || !supports_subpixel_text(window)) return TextRenderingMode::GrayscaleTextRendering;
+    TextRenderingMode mode = text_rendering_mode(window.app);
+    if (mode != TextRenderingMode::DefaultTextRendering) return mode;
+    return mxp_default_text_rendering() == (int)TextRenderingMode::SubpixelTextRendering
+      ? TextRenderingMode::SubpixelTextRendering : TextRenderingMode::GrayscaleTextRendering;
+  }
+
+  bool set_text_rendering_mode(App? app, TextRenderingMode mode) {
+    if (app == null || app.stopping || (mode != TextRenderingMode::DefaultTextRendering &&
+        mode != TextRenderingMode::GrayscaleTextRendering && mode != TextRenderingMode::SubpixelTextRendering)) return false;
+    if (app.text_rendering == mode) return true;
+    app.text_rendering = mode;
+    for window in app.windows { invalidate(window); }
+    return true;
+  }
+}

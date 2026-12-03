@@ -1,0 +1,130 @@
+#include "ui.mxy"
+using ui;
+
+ref struct Editing {
+  TextInput text;
+  int row;
+  int built;
+  int entries;
+  int exits;
+  int actions;
+  int paints;
+}
+
+static Element editor_row(Window window, Editing editing) {
+  Element field = text_field(window, "name", editing.text, "Channel alias", ControlTheme{});
+  fn(Event) -> bool handle = field.on_event;
+  field.on_event = (Event event) => {
+    if (event.kind == EventKind::Focus) editing.entries++;
+    if (event.kind == EventKind::Blur) editing.exits++;
+    return handle(event);
+  };
+  on_action(field, "channel.commit", ActionPhase::Bubble, (Window live, Action command) => {
+    assert(live == window && command.name == "channel.commit");
+    editing.actions++;
+    return true;
+  });
+  Element peer = button(window, "peer", "Reset", ControlTheme{}, () => {});
+  Element marker = canvas((Canvas frame) => { if (frame.bounds.w > 0) editing.paints++; });
+  marker.style.height = px(1);
+  return children(div(), [field, peer, marker]);
+}
+
+static Window editing_window(ListState state, Editing editing) {
+  return test_window(200, 100, (Window window) => {
+    return measured_list(window, "channels", state, 100, (int index) => {
+      editing.built++;
+      if (index == editing.row) return editor_row(window, editing);
+      Element row = button(window, "row.\(index)", "Channel \(index)", ControlTheme{}, () => {});
+      row.style.height = px(24);
+      return row;
+    });
+  })!;
+}
+
+static void editing_offscreen() {
+  ListState state = list_state(50000, 24);
+  Editing editing = Editing{ .text = text_input(""), .row = 0 };
+  Window window = editing_window(state, editing);
+  focus(window, "name");
+  assert(focused(window, "name") && editing.entries == 1);
+  editing.built = 0;
+  list_scroll_to(window, state, 20000, 0);
+  test_refresh(window);
+  Element field = by_id(window.root, "name")!;
+  assert(editing.built < 12 && field != null && field.clip.h == 0);
+  assert(focused(window, "name") && editing.entries == 1 && editing.exits == 0);
+  assert(by_id(window.root, "row.15000") == null);
+  paint_window(window, null);
+  assert(editing.paints == 0);
+
+  assert(test_dispatch(window, Event{ .kind = EventKind::Mark, .text = "東" }));
+  assert(editing.text.marked == "東");
+  assert(test_dispatch(window, Event{ .kind = EventKind::Text, .text = "東京" }));
+  assert(editing.text.value == "東京" && editing.text.marked == null);
+  assert(dispatch_action(window, action("channel.commit")) && editing.actions == 1);
+  assert(list_position(state).index == 20000);
+
+  assert(list_splice(window, state, 0, 0, 3));
+  editing.row = 3;
+  test_refresh(window);
+  assert(focused(window, "name") && state.focus.index == 3 && list_position(state).index == 20003);
+  list_scroll_to(window, state, 3, 0);
+  test_refresh(window);
+  assert(focused(window, "name") && by_id(window.root, "name")!.clip.h > 0);
+  paint_window(window, null);
+  assert(editing.paints > 0 && editing.entries == 1 && editing.exits == 0);
+
+  list_scroll_to(window, state, 20000, 0);
+  test_refresh(window);
+  assert(test_dispatch(window, Event{ .kind = EventKind::Key, .key = KeyTab }));
+  assert(window.focused == "row.19999" && by_id(window.root, "peer") == null);
+  assert(editing.exits == 1);
+  close_window(window);
+}
+
+static void remove_offscreen_row() {
+  ListState state = list_state(800, 24);
+  Editing editing = Editing{ .text = text_input(""), .row = 0 };
+  Window window = editing_window(state, editing);
+  focus(window, "name");
+  list_scroll_to(window, state, 400, 0);
+  test_refresh(window);
+  assert(test_dispatch(window, Event{ .kind = EventKind::Mark, .text = "日" }));
+  assert(list_splice(window, state, 0, 1, 0));
+  editing.row = -1;
+  test_refresh(window);
+  assert(window.focused == null && by_id(window.root, "name") == null);
+  assert(editing.entries == 1 && editing.exits == 1 && editing.text.marked == null);
+  close_window(window);
+}
+
+static void nested_lists() {
+  ListState outer = list_state(10000, 40);
+  ListState inner = list_state(10000, 40);
+  TextInput text = text_input("");
+  Window window = test_window(200, 80, (Window window) => {
+    return measured_list(window, "outer", outer, 80, (int index) => {
+      if (index != 0) return list_space(40);
+      return measured_list(window, "inner", inner, 80, (int item) => {
+        if (item != 0) return list_space(40);
+        return text_field(window, "nested", text, "Nested editor", ControlTheme{});
+      });
+    });
+  })!;
+  focus(window, "nested");
+  list_scroll_to(window, inner, 5000, 0);
+  list_scroll_to(window, outer, 5000, 0);
+  test_refresh(window);
+  assert(focused(window, "nested") && by_id(window.root, "nested")!.clip.h == 0);
+  assert(test_dispatch(window, Event{ .kind = EventKind::Text, .text = "nested" }));
+  assert(text.value == "nested" && list_position(outer).index == 5000);
+  assert(list_position(inner).index == 5000);
+  close_window(window);
+}
+
+void main() {
+  editing_offscreen();
+  remove_offscreen_row();
+  nested_lists();
+}

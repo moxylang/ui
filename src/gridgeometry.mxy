@@ -1,0 +1,150 @@
+#include "gridtracks.mxy"
+#include "gridaxis.mxy"
+#include "gridmeasure.mxy"
+#include "gridsizing.mxy"
+
+namespace ui {
+  static float grid_align_item(float start, float space, float size, float before, float after, int align) {
+    float used_before = block_or(before, 0), used_after = block_or(after, 0);
+    int automatic = (int)isnan(before) + (int)isnan(after);
+    if (automatic > 0) {
+      float free = fmaxf(0, space - size - (used_before + used_after));
+      if (isnan(before)) used_before = free / (float)automatic;
+      if (isnan(after)) used_after = free / (float)automatic;
+    }
+    if (align == (int)GridAlign::Center) return start + (space - size + used_before - used_after) * 0.5f;
+    if (align == (int)GridAlign::End || align == (int)AlignSelf::PhysicalEnd)
+      return start + (space - size - used_after);
+    return start + used_before;
+  }
+
+  static void grid_place_child(NativeLayoutConfig *config, NativeLayoutItem *node, LayoutMeasure *context,
+    uint32_t index, GridTrackEdges x, GridTrackEdges y, float baseline_shim, BlockRegion *overflow) {
+    Size area = Size{x.end - x.start, y.end - y.start};
+    BlockSizing style = block_sizing(node, area, true);
+    style.minimum = Size{flex_nonnegative(node->min.w), flex_nonnegative(node->min.h)};
+    int horizontal = node->justify ? node->justify : config->grid.justify_items;
+    int vertical = node->align ? node->align : config->align;
+    if (horizontal == (int)GridAlign::Inherit)
+      horizontal = isnan(style.preferred.w) ? (int)GridAlign::Stretch : (int)GridAlign::Start;
+    if (vertical == (int)GridAlign::Inherit)
+      vertical = isnan(style.preferred.h) && style.ratio <= 0 ? (int)GridAlign::Stretch : (int)GridAlign::Start;
+    float left = block_margin(node->margin.left, area.w), right = block_margin(node->margin.right, area.w);
+    float top = block_margin(node->margin.top, area.w), bottom = block_margin(node->margin.bottom, area.w);
+    Size room = Size{
+      fmaxf(0, area.w - block_or(left, 0) - block_or(right, 0)),
+      fmaxf(0, area.h - block_or(top, 0) - block_or(bottom, 0) - baseline_shim),
+    };
+    Size known = style.preferred;
+    if (isnan(known.w) && !isnan(left) && !isnan(right) && horizontal == (int)GridAlign::Stretch) known.w = room.w;
+    known = block_transfer(known, style.ratio);
+    if (isnan(known.h) && !isnan(top) && !isnan(bottom) && vertical == (int)GridAlign::Stretch) known.h = room.h;
+    known = block_clamp_size(block_transfer(known, style.ratio), style);
+    GridLeafMeasure leaf = grid_measure_leaf(context, index, node, area, known, room, -1, true);
+    Size measured = leaf.size;
+    Size natural = leaf.natural;
+    Size size = block_clamp_size(Size{block_or(known.w, measured.w), block_or(known.h, measured.h)}, style);
+    float at_x = grid_align_item(x.start, fmaxf(0, area.w), size.w, left, right, horizontal);
+    float at_y = grid_align_item(y.start, fmaxf(0, area.h), size.h, top + baseline_shim, bottom, vertical);
+    node->rect = bounds(at_x, at_y, size.w, size.h);
+    BlockRegion region = BlockRegion{0, 0, natural.w, natural.h};
+    node->scroll = block_overflow(region, size);
+    block_extend(overflow, node->rect, region, node->overflow, false);
+  }
+
+  static void grid_place_absolute(NativeLayoutConfig *config, NativeLayoutItem *node, LayoutMeasure *context,
+    uint32_t index, GridTrackEdges x, GridTrackEdges y, Size outer) {
+    Size area = Size{x.end - x.start, y.end - y.start};
+    int horizontal = node->justify ? node->justify : config->grid.justify_items;
+    int vertical = node->align ? node->align : config->align;
+    BlockAxis inline_axis = BlockAxis{area.w, block_edge(node->inset.left, area.w), block_edge(node->inset.right, area.w),
+      block_margin(node->margin.left, area.w), block_margin(node->margin.right, area.w),
+      -x.start, outer.w - x.start, horizontal, node->justify};
+    BlockAxis block_axis = BlockAxis{area.h, block_edge(node->inset.top, area.h), block_edge(node->inset.bottom, area.h),
+      block_margin(node->margin.top, area.w), block_margin(node->margin.bottom, area.w),
+      -y.start, outer.h - y.start, vertical, node->align};
+    BlockInterval inline_area = block_inset_area(inline_axis), block_area = block_inset_area(block_axis);
+    BlockSizing style;
+    BlockInput input = absolute_sizing(node, area, inline_axis, block_axis, inline_area, block_area, &style);
+    Size known = input.known;
+    Size natural;
+    if (isnan(known.w) || isnan(known.h)) {
+      measure_layout_item(context, index, block_or(known.w, -1), block_or(known.h, -1),
+        block_or(known.w, input.available.w), block_or(known.h, input.available.h), &natural);
+      known = block_clamp_size(Size{block_or(known.w, flex_nonnegative(natural.w)),
+        block_or(known.h, flex_nonnegative(natural.h))}, style);
+    }
+    measure_layout_item(context, index, -1, -1, known.w, known.h, &natural);
+    float at_x = block_absolute_offset(inline_axis, inline_area, known.w, true, false) + x.start;
+    float at_y = block_absolute_offset(block_axis, block_area, known.h, false, false) + y.start;
+    node->rect = bounds(at_x, at_y, known.w, known.h);
+    node->scroll = Point{
+      fmaxf(0, flex_nonnegative(natural.w) - known.w), fmaxf(0, flex_nonnegative(natural.h) - known.h),
+    };
+  }
+
+  static bool compute_grid(NativeLayoutConfig *config, NativeLayoutItem *nodes, size_t count,
+    LayoutMeasure *context, NativeLayoutResult *out) {
+    GridShape shape;
+    if (!grid_place_items(config, nodes, count, &shape)) return false;
+    int columns = shape.columns.end - shape.columns.start, rows = shape.rows.end - shape.rows.start;
+    GridTrackEdges *column_edges = (GridTrackEdges *)calloc(columns, sizeof(GridTrackEdges));
+    GridTrackEdges *row_edges = (GridTrackEdges *)calloc(rows, sizeof(GridTrackEdges));
+    float *baselines = (float *)calloc(count, sizeof(float));
+    float *row_baselines = (float *)calloc(rows, sizeof(float));
+    defer free(column_edges);
+    defer free(row_edges);
+    defer free(baselines);
+    defer free(row_baselines);
+    if ((columns > 0 && !column_edges) || (rows > 0 && (!row_edges || !row_baselines)) ||
+        (count > 0 && !baselines)) return false;
+    for i in 0..count { baselines[i] = NAN; }
+    GridTrackLayout measurement = GridTrackLayout{
+      GridAxisLayout{column_edges, columns, 0}, GridAxisLayout{row_edges, rows, 0}, baselines,
+    };
+    GridTrackLinks *column_fit = null, *row_fit = null;
+    defer free(column_fit);
+    defer free(row_fit);
+    if (columns > 0 && shape.columns.explicit_count > 0 &&
+        config->grid.columns.repeat == (int)GridRepeat::AutoFit) {
+      column_fit = (GridTrackLinks *)calloc(columns, sizeof(GridTrackLinks));
+      if (!column_fit || !grid_repeat_links(shape.columns, nodes, count, true, column_fit)) return false;
+    }
+    if (rows > 0 && shape.rows.explicit_count > 0 &&
+        config->grid.rows.repeat == (int)GridRepeat::AutoFit) {
+      row_fit = (GridTrackLinks *)calloc(rows, sizeof(GridTrackLinks));
+      if (!row_fit || !grid_repeat_links(shape.rows, nodes, count, false, row_fit)) return false;
+    }
+
+    if (!grid_size_tracks(config, nodes, count, context, shape, &measurement, row_baselines,
+        column_fit, row_fit, &out->size)) return false;
+
+    for (int r = 0; r < rows; r++) row_baselines[r] = -INFINITY;
+    for i in 0..count {
+      if (isnan(baselines[i])) continue;
+      int row = grid_line_index(nodes[i].row.start, shape.rows.explicit_count) - shape.rows.start;
+      row_baselines[row] = fmaxf(row_baselines[row], baselines[i]);
+    }
+
+    BlockRegion overflow = BlockRegion{};
+    Size viewport = Size{config->width >= 0 ? config->width : out->size.w,
+      config->height >= 0 ? config->height : out->size.h};
+    for i in 0..count {
+      NativeLayoutItem *node = &nodes[i];
+      if (node->absolute) {
+        GridTrackEdges x = grid_absolute_edges(measurement.columns, shape.columns, node->column, viewport.w, column_fit);
+        GridTrackEdges y = grid_absolute_edges(measurement.rows, shape.rows, node->row, viewport.h, row_fit);
+        grid_place_absolute(config, node, context, (uint32_t)i, x, y, out->size);
+      } else {
+        GridTrackEdges x = grid_area_edges(measurement.columns, shape.columns, node->column);
+        GridTrackEdges y = grid_area_edges(measurement.rows, shape.rows, node->row);
+        int row = grid_line_index(node->row.start, shape.rows.explicit_count) - shape.rows.start;
+        float shim = isnan(baselines[i]) ? 0 : row_baselines[row] - baselines[i];
+        grid_place_child(config, node, context, (uint32_t)i, x, y, shim, &overflow);
+      }
+    }
+    out->scroll = block_overflow(overflow, out->size);
+    if (config->want_baseline) grid_baseline(config, nodes, count, context, out);
+    return true;
+  }
+}

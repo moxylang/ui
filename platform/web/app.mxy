@@ -1,0 +1,4 @@
+#include "ui.mxy"
+
+void mxw_stop_app() { ui::finish_native_application(); }
+void mxw_reduce_motion(int reduced) { ui::set_reduce_motion(ui::running, reduced != 0); }

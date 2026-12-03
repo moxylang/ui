@@ -1,0 +1,259 @@
+#include <math.h>
+
+namespace ui {
+  struct SpringConfig {
+    float stiffness;
+    float damping;
+    float mass;
+  }
+
+  struct SpringState {
+    double position;
+    double velocity;
+  }
+
+  struct SpringPropagator {
+    double xx;
+    double xv;
+    double vx;
+    double vv;
+  }
+
+  enum SpringPlayback { Running, Paused, Stopped, Completed, Cancelled }
+
+  struct SpringAnimation {
+    float target;
+    SpringConfig config;
+    float initial;
+    bool has_initial;
+    float epsilon;
+    SpringPlayback playback;
+  }
+
+  SpringConfig spring_snappy() {
+    return SpringConfig{ .stiffness = 400, .damping = 30, .mass = 1 };
+  }
+
+  SpringConfig spring_bouncy() {
+    return SpringConfig{ .stiffness = 300, .damping = 15, .mass = 1 };
+  }
+
+  SpringConfig spring_smooth() {
+    return SpringConfig{ .stiffness = 200, .damping = 25, .mass = 1 };
+  }
+
+  static SpringConfig spring_config(SpringConfig config) {
+    if (!isfinite(config.stiffness) || config.stiffness <= 0 ||
+        !isfinite(config.mass) || config.mass <= 0 ||
+        !isfinite(config.damping) || config.damping < 0) return spring_smooth();
+    return config;
+  }
+
+  static double spring_tolerance(float epsilon) {
+    return isfinite(epsilon) && epsilon > 0 ? (double)epsilon : 0.001;
+  }
+
+  SpringPropagator spring_propagator(SpringConfig config, double seconds) {
+    if (!isfinite(seconds) || seconds <= 0) return SpringPropagator{ .xx = 1, .vv = 1 };
+    config = spring_config(config);
+    double stiffness = (double)config.stiffness / config.mass;
+    double frequency = sqrt(stiffness);
+    double decay = 0.5 * config.damping / config.mass;
+    double xx, xv, vv;
+
+    // transition for the displacement and velocity around a fixed target
+    if (fabs(decay - frequency) <= frequency * 0.00001) {
+      double scale = exp(-frequency * seconds);
+      if (scale == 0) return SpringPropagator{};
+      xv = scale * seconds;
+      xx = scale + frequency * xv;
+      vv = scale - frequency * xv;
+    } else if (decay < frequency) {
+      double scale = exp(-decay * seconds);
+      if (scale == 0) return SpringPropagator{};
+      double rate = sqrt((frequency - decay) * (frequency + decay));
+      double angle = rate * seconds;
+      if (!isfinite(angle)) angle = rate * fmod(seconds, 6.283185307179586 / rate);
+      xv = scale * (sin(angle) / rate);
+      double cosine = scale * cos(angle);
+      xx = cosine + decay * xv;
+      vv = cosine - decay * xv;
+    } else {
+      double fast = decay + sqrt((decay - frequency) * (decay + frequency));
+      double slow = stiffness / fast;
+      double span = fast - slow;
+      double tail = exp(-slow * seconds);
+      xv = tail * (-expm1(-span * seconds) / span);
+      xx = tail + slow * xv;
+      vv = exp(-fast * seconds) - slow * xv;
+    }
+    return SpringPropagator{ .xx = xx, .xv = xv, .vx = -stiffness * xv, .vv = vv };
+  }
+
+  SpringState spring_apply(SpringPropagator step, SpringState state, double target) {
+    if (!isfinite(target)) return state;
+    if (step.xx == 1 && step.xv == 0 && step.vx == 0 && step.vv == 1) return state;
+    double offset = state.position - target;
+    double position = target + (step.xx * offset + step.xv * state.velocity);
+    double velocity = step.vx * offset + step.vv * state.velocity;
+    if (!isfinite(position) || !isfinite(velocity)) return SpringState{ .position = target };
+    return SpringState{ .position = position, .velocity = velocity };
+  }
+
+  SpringState spring_step(SpringConfig config, SpringState state, double target, double seconds) {
+    if (!isfinite(seconds) || seconds <= 0 || !isfinite(target)) return state;
+    if (state.position == target && state.velocity == 0) return state;
+    return spring_apply(spring_propagator(config, seconds), state, target);
+  }
+
+  SpringState spring_step_ramp(SpringConfig config, SpringState state, double target,
+    double target_velocity, double seconds) {
+    if (!isfinite(target_velocity) || !isfinite(seconds) || seconds <= 0 || !isfinite(target))
+      return state;
+    if (target_velocity == 0) return spring_step(config, state, target, seconds);
+    double end = fma(target_velocity, seconds, target);
+    if (!isfinite(end)) return state;
+    config = spring_config(config);
+    double lag = -(double)config.damping / config.stiffness * target_velocity;
+    SpringState relative = SpringState{
+      .position = state.position - target - lag, .velocity = state.velocity - target_velocity,
+    };
+    SpringState motion = spring_step(config, relative, 0, seconds);
+    double position = end + (lag + motion.position);
+    double velocity = target_velocity + motion.velocity;
+    if (!isfinite(position) || !isfinite(velocity)) return state;
+    return SpringState{ .position = position, .velocity = velocity };
+  }
+
+  bool spring_settled(SpringConfig config, SpringState state, double target, float epsilon) {
+    config = spring_config(config);
+    double threshold = spring_tolerance(epsilon);
+    double frequency = sqrt((double)config.stiffness / config.mass);
+    return fabs(state.position - target) <= threshold &&
+      fabs(state.velocity) <= threshold * frequency;
+  }
+
+  static double envelope_decay_start(double constant, double linear, double decay) {
+    return linear > 0 ? fmax(0, 1 / decay - constant / linear) : 0;
+  }
+
+  static bool envelope_settled(SpringState envelope, double tolerance, double frequency) {
+    return envelope.position <= tolerance && envelope.velocity <= tolerance * frequency;
+  }
+
+  static double settle_from_envelope(double start, double tolerance, double frequency,
+    fn(double) -> SpringState envelope) {
+    if (envelope_settled(envelope(start), tolerance, frequency)) return start;
+    double lower = start;
+    double upper = fmax(start, 1 / frequency);
+    while (!envelope_settled(envelope(upper), tolerance, frequency)) {
+      lower = upper;
+      upper *= 2;
+      if (!isfinite(upper)) return INFINITY;
+    }
+    for i in 0..48 {
+      (void)i;
+      double middle = lower + (upper - lower) / 2;
+      if (envelope_settled(envelope(middle), tolerance, frequency)) upper = middle;
+      else lower = middle;
+    }
+    return upper;
+  }
+
+  double spring_settle_time(SpringConfig config, SpringState state, double target, float epsilon) {
+    double offset = state.position - target;
+    double speed = state.velocity;
+    if (offset == 0 && speed == 0) return 0;
+    config = spring_config(config);
+    if (!isfinite(offset) || !isfinite(speed) || config.damping == 0) return INFINITY;
+    double tolerance = spring_tolerance(epsilon);
+    double stiffness = (double)config.stiffness / config.mass;
+    double frequency = sqrt(stiffness);
+    double decay = 0.5 * config.damping / config.mass;
+    if (fabs(decay - frequency) <= frequency * 0.00001) {
+      double position = fabs(offset);
+      double linear = fabs(speed + frequency * offset);
+      double velocity = fabs(speed);
+      double velocity_linear = frequency * linear;
+      if (!isfinite(velocity_linear)) return INFINITY;
+      double start = fmax(envelope_decay_start(position, linear, frequency),
+        envelope_decay_start(velocity, velocity_linear, frequency));
+      return settle_from_envelope(start, tolerance, frequency, (double time) => {
+        double scale = exp(-frequency * time);
+        return SpringState{ .position = scale * position + (time * scale) * linear,
+          .velocity = scale * velocity + (time * scale) * velocity_linear,
+        };
+      });
+    }
+    if (decay < frequency) {
+      double rate = sqrt((frequency - decay) * (frequency + decay));
+      double sine = (speed + decay * offset) / rate;
+      double position = hypot(offset, sine);
+      double velocity = hypot(speed, -rate * offset - decay * sine);
+      double needed = fmax(log(position) - log(tolerance),
+        log(velocity) - log(tolerance * frequency));
+      return fmax(0, needed / decay);
+    }
+    double fast = decay + sqrt((decay - frequency) * (decay + frequency));
+    double slow = stiffness / fast;
+    double span = fast - slow;
+    double slow_component = speed / span + (fast / span) * offset;
+    double tail = fabs(slow_component);
+    double lead = fabs(offset - slow_component);
+    if (!isfinite(tail) || !isfinite(lead)) return INFINITY;
+    return settle_from_envelope(0, tolerance, frequency, (double time) => {
+      double a = tail * exp(-slow * time), b = lead * exp(-fast * time);
+      return SpringState{ .position = a + b, .velocity = slow * a + fast * b };
+    });
+  }
+
+  ref struct SpringRun {
+    SpringState state;
+    SpringConfig config;
+    float initial;
+    float target;
+    float epsilon;
+    double time;
+    bool moving;
+  }
+
+  static void settle_spring(SpringRun run) {
+    run.moving = !spring_settled(run.config, run.state, run.target, run.epsilon);
+    if (!run.moving) run.state = SpringState{ .position = run.target };
+  }
+
+  static void advance_spring(SpringRun run, double time) {
+    if (time <= run.time) return;
+    if (run.moving) {
+      run.state = spring_step(run.config, run.state, run.target, time - run.time);
+      settle_spring(run);
+    }
+    run.time = time;
+  }
+
+  static SpringRun mount_spring(SpringRun? run, SpringAnimation spec, double time, bool reduced) {
+    float target = isfinite(spec.target) ? spec.target : 0;
+    if (run == null) {
+      float initial = spec.has_initial && isfinite(spec.initial) ? spec.initial : target;
+      run = SpringRun{
+        .state = SpringState{ .position = initial }, .initial = initial, .time = time,
+      };
+    }
+    advance_spring(run, time);
+    run.config = spec.config;
+    run.target = target;
+    run.epsilon = spec.epsilon;
+    run.moving = false;
+    match spec.playback {
+      SpringPlayback::Running => {
+        if (reduced) run.state = SpringState{ .position = target };
+        else settle_spring(run);
+      },
+      SpringPlayback::Paused => {},
+      SpringPlayback::Stopped => { run.state.velocity = 0; },
+      SpringPlayback::Completed => { run.state = SpringState{ .position = target }; },
+      SpringPlayback::Cancelled => { run.state = SpringState{ .position = run.initial }; },
+    }
+    return run;
+  }
+}

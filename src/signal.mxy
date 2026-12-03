@@ -1,0 +1,52 @@
+namespace ui {
+  ref struct Subscription {
+    fn() listener;
+    weak Signal source;
+  }
+
+  ref struct Signal {
+    Subscription[] listeners;
+  }
+
+  ref struct Observer {
+    weak Window window;
+  }
+
+  Signal signal() { return Signal{ .listeners = [] }; }
+
+  Subscription? observe(Signal? source, fn() callback) {
+    if (source == null || callback == null) return null;
+    Subscription subscription = Subscription{ .listener = callback, .source = source };
+    source.listeners.push(subscription);
+    return subscription;
+  }
+
+  void unobserve(Subscription? subscription) {
+    if (subscription == null || subscription.listener == null) return;
+    subscription.listener = null;
+    Signal? source = subscription.source;
+    if (source == null) return;
+    long index = source.listeners.index_of(subscription);
+    if (index >= 0) source.listeners.remove(index);
+  }
+
+  void emit(Signal? source) {
+    if (source == null) return;
+    Subscription[] snapshot = source.listeners;
+    for item in snapshot {
+      fn() listener = item.listener;
+      if (listener != null) listener();
+    }
+  }
+
+  Subscription? watch(Window? window, Signal? source) {
+    if (window == null || window.closed) return null;
+    Observer observer = Observer{ .window = window };
+    Subscription? subscription = observe(source, () => {
+      Window? target = observer.window;
+      if (target != null) invalidate(target);
+    });
+    if (subscription != null) window.subscriptions.push(subscription);
+    return subscription;
+  }
+}

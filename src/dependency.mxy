@@ -1,0 +1,73 @@
+namespace ui {
+  enum EntityPass { ViewRead = 1, PaintRead = 2 };
+
+  struct EntityWatch {
+    EntitySubscription? subscription;
+    int passes;
+  }
+
+  ref struct EntityReads {
+    Window window;
+    map[uint64_t, Entity] sources;
+  }
+
+  static EntityReads? collecting_entities;
+
+  Entity? read_entity(Entity? entity) {
+    EntityReads? reads = collecting_entities;
+    if (entity == null || reads == null) return entity;
+    App? owner = entity.app;
+    if (owner != null && owner == reads.window.app) reads.sources[entity.id] = entity;
+    return entity;
+  }
+
+  static void apply_reads(Window window, EntityReads reads, int pass) {
+    if (window.closed) return;
+    map[uint64_t, EntityWatch] active = window.entity_watches;
+    for id, dep in window.entity_watches {
+      if (!(dep.passes & pass) || reads.sources.has(id)) continue;
+      dep.passes &= ~pass;
+      if (dep.passes == 0) {
+        unsubscribe_entity(dep.subscription);
+        active.remove(id);
+      } else {
+        active[id] = dep;
+      }
+    }
+    for id, source in reads.sources {
+      EntityWatch dep = active.get_or(id, EntityWatch{});
+      if (dep.passes & pass) continue;
+      if (dep.subscription == null) {
+        Observer observer = Observer{ .window = window };
+        dep.subscription = observe_entity(source, (Entity current) => {
+          if (current == null) return;
+          Window? target = observer.window;
+          if (target != null) invalidate(target);
+        });
+      }
+      dep.passes |= pass;
+      active[id] = dep;
+    }
+    window.entity_watches = active;
+  }
+
+  static void end_reads(Window window, EntityReads? previous, EntityReads reads, int pass) {
+    collecting_entities = previous;
+    apply_reads(window, reads, pass);
+  }
+
+  void keep_entity_subscription(Window? window, EntitySubscription? subscription) {
+    if (window == null || window.closed || subscription == null) return;
+    window.entity_subscriptions.push(subscription);
+  }
+
+  static void clear_entity_reads(Window window) {
+    for id, dep in window.entity_watches {
+      (void)id;
+      unsubscribe_entity(dep.subscription);
+    }
+    window.entity_watches = null;
+    for sub in window.entity_subscriptions { unsubscribe_entity(sub); }
+    window.entity_subscriptions = null;
+  }
+}

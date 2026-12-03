@@ -1,0 +1,51 @@
+namespace ui {
+  enum SystemSleepStatus { SleepEventsUnavailable, SleepEventsReady, SystemWillSleep, SystemDidWake }
+
+  SystemSleepStatus system_sleep_status(App? app) {
+    return app != null ? app.sleep_status : SystemSleepStatus::SleepEventsUnavailable;
+  }
+
+  Signal? system_sleep_status_changes(App? app) {
+    if (app == null || app.stopping) return null;
+    if (app.sleep_status_signal == null) app.sleep_status_signal = signal();
+    return app.sleep_status_signal;
+  }
+
+  Signal? system_sleep_events(App? app) {
+    if (app == null || app.stopping) return null;
+    if (app.sleep_signal == null) app.sleep_signal = signal();
+    return app.sleep_signal;
+  }
+
+  Signal? system_wake_events(App? app) {
+    if (app == null || app.stopping) return null;
+    if (app.wake_signal == null) app.wake_signal = signal();
+    return app.wake_signal;
+  }
+
+  static void deliver_sleep_status(App app, SystemSleepStatus status) {
+    // deliver promptly on the UI thread and preserve ordering across nested updates
+    queue_entity_effect(app, () => {
+      if (app.stopping || app.quit_requested) return;
+      bool changed = app.sleep_status != status;
+      app.sleep_status = status;
+      if (status == SystemSleepStatus::SystemWillSleep) emit(app.sleep_signal);
+      if (status == SystemSleepStatus::SystemDidWake) emit(app.wake_signal);
+      if (changed) emit(app.sleep_status_signal);
+    });
+  }
+
+  static void system_sleep_received(int status) {
+    App? app = running;
+    if (app != null && !app.stopping && !app.quit_requested &&
+        status >= (int)SystemSleepStatus::SleepEventsUnavailable && status <= (int)SystemSleepStatus::SystemDidWake)
+      deliver_sleep_status(app, (SystemSleepStatus)status);
+  }
+
+  bool test_system_sleep(App? app, bool sleeping) {
+    if (app == null || app != running || app.headless == null || app.stopping || app.quit_requested)
+      return false;
+    deliver_sleep_status(app, sleeping ? SystemSleepStatus::SystemWillSleep : SystemSleepStatus::SystemDidWake);
+    return true;
+  }
+}

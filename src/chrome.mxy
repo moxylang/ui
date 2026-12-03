@@ -1,0 +1,170 @@
+namespace ui {
+  enum ChromeFlag { ClientChrome = 1, MaximizedChrome = 2, MinimizeChrome = 4, MaximizeChrome = 8 }
+  enum WindowAction { MoveWindow, MenuWindow, MinimizeWindow, MaximizeWindow }
+  enum ChromeIcon { MinimizeIcon, MaximizeIcon, RestoreIcon, CloseIcon }
+
+  static const float client_titlebar_height = 38;
+
+  bool supports_client_titlebar(App? app) {
+    return app != null && app == running && !app.stopping &&
+      (app.headless != null || mxp_client_titlebar_supported() != 0);
+  }
+
+  static int window_chrome(Window window, Insets *insets) {
+    if (window.token != 0) return mxp_window_chrome(window.token, insets);
+    if (!window.client_titlebar) return 0;
+    insets->top = client_titlebar_height;
+    return ClientChrome | MinimizeChrome;
+  }
+
+  bool window_has_client_titlebar(Window? window) {
+    if (window == null || window.closed) return false;
+    Insets insets = {0};
+    return (window_chrome(window, &insets) & ClientChrome) != 0;
+  }
+
+  static float headless_surface_height(Window window, float height) {
+    return height + (window.client_titlebar ? client_titlebar_height : 0);
+  }
+
+  static void paint_window_icon(Canvas frame, ChromeIcon icon, uint32_t color) {
+    Point center = Point{ .x = frame.bounds.x + frame.bounds.w / 2,
+      .y = frame.bounds.y + frame.bounds.h / 2 };
+    if (icon == ChromeIcon::MinimizeIcon) {
+      paint_quad(frame, bounds(center.x - 5, center.y + 1, 10, 1.4f), Paint{ .fill = color });
+      return;
+    }
+    Paint stroke = Paint{ .stroke = color, .border = 1.4f };
+    if (icon == ChromeIcon::MaximizeIcon || icon == ChromeIcon::RestoreIcon) {
+      if (icon == ChromeIcon::RestoreIcon) {
+        Path rear = path();
+        move_to(rear, Point{ .x = -2, .y = -6 });
+        line_to(rear, Point{ .x = 6, .y = -6 });
+        line_to(rear, Point{ .x = 6, .y = 2 });
+        paint_path(frame, rear, center, stroke, FillRule::NonZero);
+      }
+      float x = icon == ChromeIcon::RestoreIcon ? -6 : -5;
+      float y = icon == ChromeIcon::RestoreIcon ? -2 : -5;
+      float size = icon == ChromeIcon::RestoreIcon ? 8 : 10;
+      paint_quad(frame, bounds(center.x + x, center.y + y, size, size), stroke);
+      return;
+    }
+    Path cross = path();
+    move_to(cross, Point{ .x = -4, .y = -4 });
+    line_to(cross, Point{ .x = 4, .y = 4 });
+    move_to(cross, Point{ .x = 4, .y = -4 });
+    line_to(cross, Point{ .x = -4, .y = 4 });
+    paint_path(frame, cross, center, stroke, FillRule::NonZero);
+  }
+
+  static Element window_icon_button(Window window, string id, string title, ChromeIcon icon,
+    fn() action) {
+    bool close = icon == ChromeIcon::CloseIcon;
+    bool dark = dark_appearance(window_appearance(window));
+    ControlTheme theme = dark ? ControlTheme{
+      .text = rgb(0xe3e9f2), .hover = rgb(close ? 0x602f39 : 0x3a4b63),
+      .pressed = rgb(close ? 0x7a3845 : 0x4d607b), .accent = rgb(0x91c5ec),
+    } : ControlTheme{
+      .text = rgb(0x27394f), .hover = rgb(close ? 0xf4dadd : 0xd5e0ed),
+      .pressed = rgb(close ? 0xedc3c9 : 0xc0d0e3), .accent = rgb(0x436a97),
+    };
+    Element button = button(window, id, "", theme, action);
+    button.access.label = title;
+    button.style.width = px(34);
+    button.style.height = px(28);
+    button.style.padding = {0};
+    uint32_t ink = close && (pressed(window, id) || hovered(window, id))
+      ? rgb(dark ? 0xffd6d9 : 0x862f3c) : theme.text;
+    button.draw = (Canvas frame) => paint_window_icon(frame, icon, ink);
+    return button;
+  }
+
+  static bool titlebar_double_click(Window window, Point at) {
+    // A native move can consume the button release before it reaches the app.
+    double now = mxp_now();
+    ClickSequence last = window.titlebar_clicks;
+    bool paired = last.count == 1 && now >= last.time && now - last.time <= 0.5 &&
+      fabsf(last.at.x - at.x) <= 4 && fabsf(last.at.y - at.y) <= 4;
+    window.titlebar_clicks = paired ? ClickSequence{} : ClickSequence{ .at = at, .time = now, .count = 1 };
+    return paired;
+  }
+
+  static Element window_titlebar(Window window) {
+    bool dark = dark_appearance(window_appearance(window));
+    uint32_t ink = dark ? rgb(window.active ? 0xe3e9f2 : 0xb1bdd0)
+      : rgb(window.active ? 0x24354c : 0x45576e);
+    Element title = label(window_title(window), 13, Font::Semibold, ink);
+    title.id = "window.title";
+    title.style.shrink = 1;
+    Element drag = grow(child(row(), title), 1);
+    drag.style.align = Align::Center;
+    drag.style.height = percent(100);
+    drag.style.padding.left = 12;
+    drag.style.overflow = Overflow::Clip;
+    // the titlebar lives in the window's scene, so its handlers hold the window weakly
+    Observer owner = Observer{ .window = window };
+    drag.on_event = (Event event) => {
+      Window? live = owner.window;
+      if (live == null || !live.token || event.kind != EventKind::Down || event.default_prevented)
+        return false;
+      if (event.key == 1) {
+        if ((live.chrome_flags & MaximizeChrome) && titlebar_double_click(live, event.at))
+          return mxp_window_action(live.token, (int)WindowAction::MaximizeWindow) != 0;
+        return mxp_window_action(live.token, (int)WindowAction::MoveWindow) != 0;
+      }
+      if (event.key == 2) return mxp_window_action(live.token, (int)WindowAction::MenuWindow) != 0;
+      return false;
+    };
+
+    Element bar = row();
+    bar.style.align = Align::Center;
+    bar.style.padding = Insets{ .top = 5, .right = 4, .bottom = 1 };
+    bar.style.gap = 2;
+    child(bar, drag);
+    if (window.chrome_flags & MinimizeChrome) {
+      child(bar, window_icon_button(window, "window.minimize", "Minimize window",
+        ChromeIcon::MinimizeIcon, () => {
+          Window? live = owner.window;
+          if (live != null) minimize_window(live);
+        }));
+    }
+    if (window.chrome_flags & MaximizeChrome) {
+      bool restored = (window.chrome_flags & MaximizedChrome) == 0;
+      string action = restored ? "Maximize window" : "Restore window";
+      child(bar, window_icon_button(window, "window.maximize", action,
+        restored ? ChromeIcon::MaximizeIcon : ChromeIcon::RestoreIcon,
+        () => {
+          Window? live = owner.window;
+          if (live != null) mxp_window_action(live.token, (int)WindowAction::MaximizeWindow);
+        }));
+    }
+    child(bar, window_icon_button(window, "window.close", "Close window",
+      ChromeIcon::CloseIcon, () => {
+        Window? live = owner.window;
+        if (live != null) request_window_close(live);
+      }));
+    return bar;
+  }
+
+  static Element decorate_window(Window window, Element content) {
+    Bounds body = window.viewport;
+    Bounds surface = window.surface;
+    Element bar = window_titlebar(window);
+    layout(bar, bounds(body.x, 0, body.w, body.y), {});
+    Element frame = div();
+    frame.bounds = surface;
+    frame.clip = surface;
+    bool dark = dark_appearance(window_appearance(window));
+    uint32_t fill = dark ? rgb(window.active ? 0x273347 : 0x2d3746)
+      : rgb(window.active ? 0xe5ebf3 : 0xedf0f5);
+    bool transparent = window_background(window) != OpaqueBackground;
+    frame.style.paint = Paint{
+      .fill = transparent ? 0 : fill,
+      .stroke = rgb(dark ? 0x445269 : 0xcbd5e1), .border = body.x > 0 || body.w < surface.w ? 1 : 0,
+    };
+    if (transparent) bar.style.paint.fill = fill;
+    child(frame, content);
+    child(frame, bar);
+    return frame;
+  }
+}

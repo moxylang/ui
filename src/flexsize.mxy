@@ -1,0 +1,241 @@
+namespace ui {
+  static float flex_length(Length value, float reference) {
+    if (value.unit == Unit::Pixels) return flex_nonnegative(value.value);
+    if (value.unit == Unit::Percent && reference >= 0) return flex_nonnegative(value.value) * reference;
+    return -1;
+  }
+
+  static float flex_gap(Length value, float reference) {
+    if (value.unit == Unit::Percent) return fmaxf(0, flex_length(value, reference));
+    return flex_nonnegative(value.value);
+  }
+
+  static float flex_margin(Length value, float width) {
+    if (!isfinite(value.value)) return 0;
+    if (value.unit == Unit::Pixels) return value.value;
+    if (value.unit == Unit::Percent && width >= 0) return value.value * width;
+    return 0;
+  }
+
+  static float flex_main_from_cross(bool row, float cross, float ratio) {
+    return row ? cross * ratio : cross / ratio;
+  }
+
+  static FlexSize flex_transfer(bool row, FlexSize size, float ratio) {
+    if (ratio <= 0) return size;
+    if (size.main < 0 && size.cross >= 0) size.main = flex_main_from_cross(row, size.cross, ratio);
+    else if (size.cross < 0 && size.main >= 0) size.cross = flex_main_from_cross(!row, size.main, ratio);
+    return size;
+  }
+
+  static float flex_base_cross_space(FlexLayout *flow, FlexItem *item) {
+    float available = flow->space.cross;
+    if (available >= 0)
+      return flex_limit(fmaxf(0, available - item->cross_start - item->cross_end),
+        item->transferred_min.cross, item->transferred_max.cross);
+    float bound = available == -2 ? item->transferred_min.cross : item->transferred_max.cross;
+    return bound >= 0 ? bound : available;
+  }
+
+  static bool flex_stretches(FlexItem *item) {
+    return item->align == AlignSelf::Stretch && !item->auto_cross_start && !item->auto_cross_end;
+  }
+
+  static void flex_prepare(FlexLayout *flow, size_t index) {
+    NativeLayoutItem node = flow->nodes[index];
+    bool row = flow->row;
+    Size space = flex_dimensions(row, flow->space);
+    FlexItem *item = &flow->items[index];
+    item->ratio = flex_nonnegative(node.ratio);
+    item->minimum = flex_axes(row, node.min.w >= 0 ? flex_nonnegative(node.min.w) : -1,
+      node.min.h >= 0 ? flex_nonnegative(node.min.h) : -1);
+    item->maximum = flex_axes(row, node.max.w > 0 ? flex_nonnegative(node.max.w) : -1,
+      node.max.h > 0 ? flex_nonnegative(node.max.h) : -1);
+    item->transferred_min = flex_transfer(row, item->minimum, item->ratio);
+    item->transferred_max = flex_transfer(row, item->maximum, item->ratio);
+    item->preferred = flex_transfer(row,
+      flex_axes(row, flex_length(node.width, space.w), flex_length(node.height, space.h)), item->ratio);
+    item->grow = flex_nonnegative(node.grow);
+    item->shrink = flex_nonnegative(node.shrink);
+    item->align = (AlignSelf)(node.align ? node.align : flow->config->align);
+    if (item->align < AlignSelf::Start || item->align > AlignSelf::PhysicalEnd)
+      item->align = AlignSelf::Stretch;
+    Length cross = row ? node.height : node.width;
+    item->auto_cross_size = cross.unit != Unit::Pixels && cross.unit != Unit::Percent;
+
+    Length main_start = row ? node.margin.left : node.margin.top;
+    Length main_end = row ? node.margin.right : node.margin.bottom;
+    Length cross_start = row ? node.margin.top : node.margin.left;
+    Length cross_end = row ? node.margin.bottom : node.margin.right;
+    item->main_start = flex_margin(main_start, space.w);
+    item->main_end = flex_margin(main_end, space.w);
+    item->cross_start = flex_margin(cross_start, space.w);
+    item->cross_end = flex_margin(cross_end, space.w);
+    item->auto_main_start = main_start.unit == Unit::AutoMargin;
+    item->auto_main_end = main_end.unit == Unit::AutoMargin;
+    item->auto_cross_start = cross_start.unit == Unit::AutoMargin;
+    item->auto_cross_end = cross_end.unit == Unit::AutoMargin;
+
+    float available_cross = flex_base_cross_space(flow, item);
+    float known_cross = item->preferred.cross;
+    bool definite_cross = known_cross >= 0;
+    if (definite_cross)
+      known_cross = flex_limit(known_cross, item->transferred_min.cross, item->transferred_max.cross);
+    else if (flex_stretches(item) && available_cross >= 0) {
+      known_cross = available_cross;
+      definite_cross = !flow->wrap && flow->space.cross >= 0;
+    }
+
+    float basis = flex_length(node.basis, flow->space.main);
+    if (basis < 0 && node.basis.unit != Unit::Pixels && node.basis.unit != Unit::Percent)
+      basis = item->preferred.main;
+    if (basis < 0 && definite_cross && item->ratio > 0)
+      basis = flex_main_from_cross(row, known_cross, item->ratio);
+    if (basis < 0) {
+      float available_main = flow->space.main == -2 ? -2 : -1;
+      basis = flex_measure(flow, index, FlexSize{-1, known_cross}, FlexSize{available_main, available_cross}).main;
+    }
+    item->basis = flex_nonnegative(basis);
+    item->min_main = item->minimum.main;
+    if (item->min_main < 0) {
+      item->min_main = 0;
+      if (node.overflow != (int)Overflow::Scroll) {
+        float content = flex_measure(flow, index, FlexSize{-1, known_cross}, FlexSize{-2, available_cross}).main;
+        if (item->preferred.main >= 0) content = fminf(content, item->preferred.main);
+        if (item->transferred_max.main >= 0) content = fminf(content, item->transferred_max.main);
+        item->min_main = content;
+      }
+    }
+    item->hypothetical = flex_limit(item->basis,
+      fmaxf(item->min_main, item->transferred_min.main), item->transferred_max.main);
+  }
+
+  static size_t flex_collect_lines(FlexLayout *flow, size_t count, FlexLine *lines) {
+    if (!flow->wrap || flow->space.main == -1 || count == 0) {
+      lines[0] = FlexLine{ .end = count };
+      return 1;
+    }
+    size_t first = 0, line = 0;
+    float length = 0;
+    for i in 0..count {
+      FlexItem item = flow->items[i];
+      float outer = item.hypothetical + item.main_start + item.main_end;
+      float next = length + outer + ((size_t)i > first ? flow->gap.main : 0);
+      if ((size_t)i > first && (flow->space.main == -2 || next > flow->space.main)) {
+        lines[line++] = FlexLine{ .first = first, .end = (size_t)i };
+        first = i;
+        length = outer;
+      } else length = next;
+    }
+    lines[line++] = FlexLine{ .first = first, .end = count };
+    return line;
+  }
+
+  static float flex_content_contribution(FlexLayout *flow, size_t index) {
+    FlexItem *item = &flow->items[index];
+    float preferred = item->preferred.main;
+    float clamping_basis = flow->row ? fmaxf(item->basis, preferred) : item->basis;
+    float low = item->min_main;
+    if (item->shrink == 0) low = fmaxf(low, clamping_basis);
+    float high = item->maximum.main;
+    if (item->grow == 0) high = high < 0 ? clamping_basis : fminf(high, clamping_basis);
+    float margin = item->main_start + item->main_end;
+    if (high >= 0 && high <= low) return low + margin;
+    if (preferred >= 0 && high >= 0 && high <= preferred)
+      return fmaxf(high, low) + margin;
+    if (flow->nodes[index].overflow == (int)Overflow::Scroll) return item->basis + margin;
+
+    float content = preferred;
+    if (content < 0) {
+      float cross_space = flow->space.cross;
+      if (cross_space >= 0) {
+        cross_space = flex_limit(fmaxf(0, cross_space - item->cross_start - item->cross_end),
+          item->minimum.cross, item->maximum.cross);
+      }
+      float known = item->preferred.cross;
+      if (known >= 0) known = flex_limit(known, item->transferred_min.cross, item->transferred_max.cross);
+      else if (item->align == AlignSelf::Stretch && cross_space >= 0) known = cross_space;
+      content = flex_measure(flow, index, FlexSize{-1, known}, FlexSize{flow->space.main, cross_space}).main;
+      if (known >= 0 && item->ratio > 0)
+        content = fmaxf(content, flex_main_from_cross(flow->row, known, item->ratio));
+    }
+    if (!flow->row) content = fmaxf(content, item->basis);
+    return flex_limit(content + margin, item->minimum.main, item->maximum.main);
+  }
+
+  static float flex_intrinsic_main(FlexLayout *flow, FlexLine *lines, size_t count) {
+    float main = 0;
+    for l in 0..count {
+      FlexLine line = lines[l];
+      float total = 0;
+      for i in line.first..line.end {
+        FlexItem item = flow->items[i];
+        if (flow->wrap && flow->space.main == -2) {
+          total += fmaxf(0, fmaxf(item.basis, item.minimum.main) + item.main_start + item.main_end);
+        } else {
+          float contribution = flex_content_contribution(flow, i);
+          total += item.basis == 0 ? fmaxf(0, contribution) : contribution;
+        }
+      }
+      main = fmaxf(main, total + flex_gap_sum(flow->gap.main, line.end - line.first));
+    }
+    return main;
+  }
+
+  static void flex_resolve_main(FlexLayout *flow, FlexLine line, float main) {
+    float gaps = flex_gap_sum(flow->gap.main, line.end - line.first);
+    float hypothetical = 0;
+    for i in line.first..line.end {
+      FlexItem item = flow->items[i];
+      hypothetical += item.hypothetical + item.main_start + item.main_end;
+    }
+    hypothetical += gaps;
+    bool growing = hypothetical < main, shrinking = hypothetical > main;
+    float bases = 0;
+    for i in line.first..line.end {
+      FlexItem *item = &flow->items[i];
+      item->used.main = item->hypothetical;
+      item->frozen = !(growing || shrinking) || (item->grow == 0 && item->shrink == 0) ||
+        (growing && item->basis > item->hypothetical) || (shrinking && item->basis < item->hypothetical);
+      bases += (item->frozen ? item->used.main : item->basis) + item->main_start + item->main_end;
+    }
+    float initial = main - (gaps + bases);
+    for pass in line.first..line.end {
+      (void)pass;
+      float used = 0, factor = 0, weight = 0;
+      size_t flexible = 0;
+      for i in line.first..line.end {
+        FlexItem item = flow->items[i];
+        used += (item.frozen ? item.used.main : item.basis) + item.main_start + item.main_end;
+        if (item.frozen) continue;
+        flexible++;
+        factor += growing ? item.grow : item.shrink;
+        weight += growing ? item.grow : item.shrink * item.basis;
+      }
+      if (!flexible) break;
+      float remaining = main - (gaps + used);
+      if (factor < 1) {
+        float proportional = initial * factor - gaps;
+        remaining = growing ? fminf(proportional, remaining) : fmaxf(proportional, remaining);
+      }
+      float violation = 0;
+      for i in line.first..line.end {
+        FlexItem *item = &flow->items[i];
+        if (item->frozen) continue;
+        float target = item->used.main;
+        if (isnormal(remaining) && weight > 0) {
+          float share = growing ? item->grow : item->shrink * item->basis;
+          target = item->basis + remaining * (share / weight);
+        }
+        item->used.main = fmaxf(0, flex_limit(target, item->min_main, item->maximum.main));
+        item->violation = item->used.main - target;
+        violation += item->violation;
+      }
+      for i in line.first..line.end {
+        FlexItem *item = &flow->items[i];
+        if (item->frozen) continue;
+        item->frozen = violation == 0 || (violation > 0 ? item->violation > 0 : item->violation < 0);
+      }
+    }
+  }
+}

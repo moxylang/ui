@@ -1,0 +1,488 @@
+#include "ui.mxy"
+#include <time.h>
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+using ui;
+
+struct CapturedPixels {
+  uint64_t id;
+  uint32_t index;
+  uint32_t width;
+  uint32_t height;
+  const uint8_t *data;
+  double delay;
+}
+
+extern const void *mx_asset_request(const char *path, int *state);
+extern void mx_asset_close(const void *asset);
+extern int mx_asset_frame(const void *asset, double time, CapturedPixels *frame);
+
+static void wait_tick() {
+#if defined(_WIN32)
+  Sleep(2);
+#else
+  struct timespec delay = {0};
+  delay.tv_nsec = 2000000;
+  nanosleep(&delay, null);
+#endif
+}
+
+#include "fixtures/paintscene.mxy"
+
+static void expect(CapturedPixels frame, int x, int y, int r, int g, int b) {
+  const uint8_t *pixel = frame.data + 4 * (y * frame.width + x);
+  assert(abs((int)pixel[0] - r) <= 3 && abs((int)pixel[1] - g) <= 3 &&
+    abs((int)pixel[2] - b) <= 3 && pixel[3] == 255,
+    "pixel (\(x),\(y)): \((int)pixel[0]),\((int)pixel[1]),\((int)pixel[2]),\((int)pixel[3])");
+}
+
+static int decoration_pixel(const uint8_t *pixel) {
+  int r = pixel[0], g = pixel[1], b = pixel[2];
+  if (r > g + 50 && r > b + 45) return 1;
+  if (g > r + 65 && g > b + 35) return 2;
+  return 0;
+}
+
+static void check_decoration_runs(CapturedPixels frame) {
+  int waves = 0, strikes = 0;
+  for y in 680..712 {
+    for x in 8..66 {
+      const uint8_t *pixel = frame.data + 4 * (y * frame.width + x);
+      int kind = decoration_pixel(pixel);
+      assert(kind == decoration_pixel(pixel + 400), "decoration differs at (\(x),\(y))");
+      if (kind == 1) waves++;
+      if (kind == 2) strikes++;
+    }
+  }
+  assert(waves > 25 && strikes > 60);
+}
+
+static void check_underline_gaps(CapturedPixels frame, int top) {
+  int ink = 0;
+  for dy in 0..6 {
+    for x in 8..132 {
+      const uint8_t *reference = frame.data + 4 * ((top + 2 + dy) * frame.width + x);
+      bool gap = x < 16 || x >= 120 || (x >= 28 && x < 57) || (x >= 78 && x < 84);
+      if (gap) expect(frame, x, top + 15 + dy, 255, 255, 255);
+      else {
+        expect(frame, x, top + 15 + dy, reference[0], reference[1], reference[2]);
+        if (reference[1] < 235) ink++;
+      }
+    }
+  }
+  assert(ink > 40);
+  expect(frame, 15, top + 28, 255, 255, 255);
+  expect(frame, 26, top + 28, 37, 79, 166);
+  expect(frame, 45, top + 28, 255, 255, 255);
+  expect(frame, 72, top + 28, 37, 79, 166);
+  expect(frame, 40, top + 34, 255, 255, 255);
+}
+
+#ifdef __APPLE__
+static void draw_fractional_glyphs(Canvas frame, float y) {
+  for x in [-0.25f, 39.75f, 82.0f, 122.0625f, 162.25f, 202.75f] {
+    paint_text(frame, "H", x, y, 24, Font::Mono, rgb(0));
+  }
+}
+
+static void check_fractional_glyphs(CapturedPixels frame, int top) {
+  int ink = 0, quarter = 0, three_quarters = 0;
+  for y in top..(top + 35) {
+    const uint8_t *row = frame.data + y * frame.width * 4;
+    for x in 0..24 {
+      assert(row[4 * x] == row[4 * (40 + x)], "negative fractional glyph origin");
+      int value = row[4 * (80 + x)];
+      assert(value == row[4 * (120 + x)], "glyph positions in the same phase");
+      if (value < 235) ink++;
+      if (abs(value - row[4 * (160 + x)]) > 4) quarter++;
+      if (abs(value - row[4 * (200 + x)]) > 4) three_quarters++;
+    }
+  }
+  assert(ink > 35 && quarter > 8 && three_quarters > 8,
+    "fractional glyph coverage \(ink), \(quarter), \(three_quarters)");
+}
+#endif
+
+static void check_pixels(string output) {
+  Window window = test_window(240, 930, (Window target) => {
+    (void)target;
+    return canvas((Canvas frame) => {
+      draw_paint_scene(frame);
+      draw_shadow_scene(frame);
+      draw_arc_scene(frame);
+      draw_stroke_scene(frame);
+      draw_image_style_scene(frame, 540);
+      draw_rich_decoration_scene(frame, 680);
+      draw_paint_layers(frame, 727, true);
+      draw_surface_revisions(frame, 752);
+      draw_image_fit_scene(frame, 784);
+      draw_underline_exclusions(frame, 845);
+#ifdef __APPLE__
+      draw_fractional_glyphs(frame, 888);
+#endif
+    });
+  })!;
+  assert(snapshot(window, output));
+  int state = mx_asset_load(output);
+  for i in 0..2500 {
+    (void)i;
+    if (state != (int)ImageState::Loading) break;
+    wait_tick();
+    state = mx_asset_status(output);
+  }
+  assert(state == (int)ImageState::Ready);
+  const void *asset = mx_asset_request(output, &state);
+  assert(asset != null);
+  defer mx_asset_close(asset);
+  defer mx_asset_forget(output);
+  CapturedPixels frame = {};
+  assert(mx_asset_frame(asset, 0, &frame) && frame.width == 240 && frame.height == 930);
+  for row in 0..2 {
+    int y = 784 + row * 28;
+    expect(frame, 14, y + 10, 255, 255, 255);
+    expect(frame, 24, y + 10, 224, 32, 48);
+    expect(frame, 35, y + 10, 16, 192, 96);
+    expect(frame, 24, y + 4, 255, 255, 255);
+    expect(frame, 66, y + 5, 224, 32, 48);
+    expect(frame, 74, y + 5, 16, 192, 96);
+    expect(frame, 66, y + 1, 255, 255, 255);
+    expect(frame, 116, y + 3, 224, 32, 48);
+    expect(frame, 126, y + 3, 16, 192, 96);
+    expect(frame, 135, y + 3, 255, 255, 255);
+    expect(frame, 164, y + 3, 224, 32, 48);
+    expect(frame, 168, y + 3, 255, 255, 255);
+    expect(frame, 164, y + 7, 255, 255, 255);
+  }
+  check_decoration_runs(frame);
+  check_underline_gaps(frame, 845);
+#ifdef __APPLE__
+  check_fractional_glyphs(frame, 888);
+#endif
+  expect(frame, 16, 741, 236, 155, 84);
+  expect(frame, 37, 741, 52, 143, 148);
+  expect(frame, 58, 741, 236, 155, 84);
+  expect(frame, 103, 749, 190, 85, 90);
+  expect(frame, 115, 749, 66, 92, 168);
+  expect(frame, 145, 751, 236, 199, 109);
+  expect(frame, 16, 760, 236, 155, 84);
+  expect(frame, 37, 760, 52, 143, 148);
+  expect(frame, 10, 20, 255, 0, 0);
+  expect(frame, 39, 20, 131, 0, 124);
+  expect(frame, 70, 20, 0, 0, 255);
+  expect(frame, 119, 20, 143, 83, 160);
+  expect(frame, 200, 10, 255, 255, 255);
+  expect(frame, 200, 30, 0, 0, 0);
+  expect(frame, 31, 48, 231, 231, 231);
+  expect(frame, 8, 71, 24, 24, 24);
+  expect(frame, 45, 45, 255, 255, 255);
+  expect(frame, 55, 45, 34, 51, 68);
+  expect(frame, 55, 55, 255, 255, 255);
+  expect(frame, 91, 51, 34, 51, 68);
+  expect(frame, 82, 43, 255, 255, 255);
+  expect(frame, 140, 60, 255, 128, 128);
+  expect(frame, 122, 60, 128, 255, 128);
+  expect(frame, 120, 40, 255, 255, 255);
+  expect(frame, 183, 60, 255, 255, 255);
+  expect(frame, 190, 60, 37, 79, 166);
+  expect(frame, 197, 60, 255, 255, 255);
+  expect(frame, 197, 47, 37, 79, 166);
+  expect(frame, 197, 42, 255, 255, 255);
+  expect(frame, 211, 60, 37, 79, 166);
+  expect(frame, 215, 60, 255, 255, 255);
+  expect(frame, 10, 102, 255, 255, 255);
+  expect(frame, 11, 102, 255, 0, 0);
+  expect(frame, 223, 150, 255, 255, 255);
+  expect(frame, 28, 102, 255, 0, 0);
+  expect(frame, 210, 150, 0, 0, 255);
+  for x in 11..223 {
+    const uint8_t *reference = frame.data + 4 * (102 * frame.width + x);
+    expect(frame, x, 150, reference[0], reference[1], reference[2]);
+  }
+  expect(frame, 8, 184, 255, 255, 255);
+  expect(frame, 67, 184, 182, 80, 76);
+  expect(frame, 67, 227, 255, 255, 255);
+  expect(frame, 8, 227, 182, 80, 76);
+  expect(frame, 35, 186, 182, 80, 76);
+  expect(frame, 35, 188, 46, 99, 133);
+  expect(frame, 64, 205, 182, 80, 76);
+  expect(frame, 58, 205, 46, 99, 133);
+  expect(frame, 35, 226, 46, 99, 133);
+  expect(frame, 77, 186, 48, 38, 90);
+  expect(frame, 85, 186, 225, 236, 240);
+  expect(frame, 162, 186, 48, 38, 90);
+  expect(frame, 85, 226, 225, 236, 240);
+  expect(frame, 227, 186, 48, 38, 90);
+  expect(frame, 230, 189, 225, 236, 240);
+  expect(frame, 20, 233, 255, 255, 255);
+  expect(frame, 20, 234, 37, 79, 166);
+  expect(frame, 20, 235, 255, 255, 255);
+  expect(frame, 17, 234, 255, 255, 255);
+  expect(frame, 110, 236, 18, 145, 83);
+  expect(frame, 110, 237, 255, 255, 255);
+  const uint8_t *square = frame.data + 4 * (296 * frame.width + 9);
+  const uint8_t *rounded = frame.data + 4 * (296 * frame.width + 58);
+  assert(rounded[0] > square[0] + 120);
+  expect(frame, 105, 265, 255, 255, 255);
+  expect(frame, 110, 265, 159, 95, 191);
+  expect(frame, 125, 265, 128, 128, 255);
+  expect(frame, 182, 256, 255, 255, 255);
+  expect(frame, 185, 257, 204, 51, 68);
+  expect(frame, 185, 251, 255, 255, 255);
+  expect(frame, 198, 252, 204, 51, 68);
+  expect(frame, 198, 257, 255, 255, 255);
+  expect(frame, 185, 279, 128, 128, 255);
+  expect(frame, 190, 293, 0, 0, 0);
+  expect(frame, 24, 332, 226, 235, 238);
+  expect(frame, 63, 323, 199, 69, 60);
+  expect(frame, 63, 333, 37, 79, 166);
+  expect(frame, 80, 345, 255, 255, 255);
+  expect(frame, 90, 337, 255, 255, 255);
+  expect(frame, 95, 318, 255, 255, 255);
+  expect(frame, 96, 337, 18, 145, 83);
+  expect(frame, 101, 337, 199, 69, 60);
+  expect(frame, 120, 337, 226, 235, 238);
+  expect(frame, 120, 372, 37, 79, 166);
+  expect(frame, 38, 372, 255, 255, 255);
+  int near_blur = frame.data[4 * (349 * frame.width + 200)];
+  int tail = frame.data[4 * (356 * frame.width + 200)];
+  assert(near_blur < 220 && tail > near_blur + 25 && tail < 255);
+  expect(frame, 200, 362, 255, 255, 255);
+  int edge = frame.data[4 * (375 * frame.width + 163)];
+  int center = frame.data[4 * (375 * frame.width + 186)];
+  assert(edge < 170 && center > 245);
+  expect(frame, 19, 426, 255, 255, 255);
+  expect(frame, 24, 426, 37, 79, 166);
+  expect(frame, 42, 425, 255, 255, 255);
+  expect(frame, 43, 410, 37, 79, 166);
+  expect(frame, 43, 405, 255, 255, 255);
+  expect(frame, 125, 433, 18, 145, 83);
+  expect(frame, 125, 417, 255, 255, 255);
+  expect(frame, 202, 410, 199, 69, 60);
+  expect(frame, 213, 410, 255, 255, 255);
+  expect(frame, 209, 424, 199, 69, 60);
+  expect(frame, 216, 424, 255, 255, 255);
+  expect(frame, 12, 473, 255, 255, 255);
+  expect(frame, 17, 473, 37, 79, 166);
+  expect(frame, 102, 473, 37, 79, 166);
+  expect(frame, 100, 468, 255, 255, 255);
+  expect(frame, 160, 469, 37, 79, 166);
+  expect(frame, 17, 506, 255, 255, 255);
+  expect(frame, 21, 506, 18, 145, 83);
+  expect(frame, 25, 506, 255, 255, 255);
+  expect(frame, 31, 506, 18, 145, 83);
+  expect(frame, 35, 506, 255, 255, 255);
+  expect(frame, 45, 506, 18, 145, 83);
+  expect(frame, 185, 498, 199, 69, 60);
+  expect(frame, 185, 504, 255, 255, 255);
+  expect(frame, 221, 497, 37, 79, 166);
+  expect(frame, 217, 501, 37, 79, 166);
+  expect(frame, 220, 504, 37, 79, 166);
+  expect(frame, 216, 496, 255, 255, 255);
+  expect(frame, 36, 568, 187, 157, 247);
+  expect(frame, 77, 541, 255, 255, 255);
+  expect(frame, 130, 541, 170, 170, 170);
+  expect(frame, 77, 594, 170, 170, 170);
+  expect(frame, 130, 594, 255, 255, 255);
+  expect(frame, 105, 564, 170, 170, 170);
+  expect(frame, 165, 561, 255, 255, 255);
+  expect(frame, 172, 561, 255, 255, 255);
+  expect(frame, 193, 561, 213, 213, 213);
+  expect(frame, 90, 625, 74, 74, 74);
+  expect(frame, 122, 625, 148, 148, 148);
+  expect(frame, 165, 605, 74, 74, 74);
+  expect(frame, 210, 605, 255, 255, 255);
+  expect(frame, 188, 628, 74, 74, 74);
+}
+
+static void check_arc_geometry() {
+  Path small = path();
+  relative_arc_to(small, Point{10, 10}, 0, false, true, Point{10, 0});
+  assert(small.edges.len == 0 && small.last.x == 10);
+  arc_to(small, Point{10, 10}, 0, false, true, Point{0, 10});
+  assert(small.high.x == 10 && small.high.y == 10 && small.last.x == 0 && small.last.y == 10);
+
+  Path large = path();
+  move_to(large, Point{10, 0});
+  arc_to(large, Point{10, 10}, 0, true, true, Point{0, 10});
+  assert(large.high.x > 19.75f && large.high.y > 19.75f);
+  arc_to(large, Point{10, 10}, 0, true, true, Point{0, 10});
+  assert(large.last.x == 0 && large.last.y == 10);
+  int count = large.edges.len;
+  relative_arc_to(large, Point{0, 10}, 0, false, true, Point{8, 0});
+  assert(large.edges.len == count + 1 && large.last.x == 8 && large.last.y == 10);
+
+  Path corrected = path();
+  move_to(corrected, Point{0, 0});
+  arc_to(corrected, Point{-10, 5}, 0, false, true, Point{40, 0});
+  assert(corrected.low.y < -9.75f && corrected.high.y == 0 && corrected.last.x == 40);
+  add_polygon(corrected, [Point{1, 1}, Point{2, 2}], false);
+  assert(corrected.last.x == 2 && corrected.first.x == 1);
+}
+
+static void check_path_transforms() {
+  Path source = path();
+  move_to(source, Point{-2, 0});
+  line_to(source, Point{-1, 0});
+  move_to(source, Point{0, 0});
+  quad_to(source, Point{0.5f, 0.2f}, Point{1, 0});
+  move_to(source, Point{0, 1});
+  cubic_to(source, Point{0.33f, 1.2f}, Point{0.66f, 1.2f}, Point{1, 1});
+  move_to(source, Point{0, 2});
+  arc_to(source, Point{0.1f, 0.1f}, 0, false, true, Point{0.2f, 2});
+  assert(source.edges.len == 4 && source.curves.len == 3);
+
+  PathTransform zoom = path_transform(0, 100, 100, Point{});
+  Path scaled = transform_path(source, zoom);
+  assert(scaled.edges.len > 15 && scaled.edges[0].from.x == -200);
+  assert(scaled.curves[0].edge_start == 1 && scaled.edges[1].from.x == 0);
+  assert(scaled.curves[1].edge_start == scaled.curves[0].edge_end);
+  for i in 0..scaled.curves.len {
+    PathCurve curve = scaled.curves[i];
+    assert(curve.edge_end > curve.edge_start + 1);
+  }
+  float arc_top = 200;
+  PathCurve arc = scaled.curves[2];
+  for i in arc.edge_start..arc.edge_end { arc_top = min(arc_top, scaled.edges[i].to.y); }
+  assert(arc_top > 189.9f && arc_top < 190.3f);
+  assert(scaled.first.y == 200 && scaled.last.x == 20 && scaled.last.y == 200);
+  close_path(scaled);
+  assert(scaled.last.x == 0 && scaled.edges.last().from.x == 20);
+  assert(source.edges.len == 4 && source.last.x == 0.2f);
+
+  PathTransform rotate = path_transform(90, 1, 1, Point{8, 6});
+  Path composed = transform_path(source, then_path_transform(zoom, rotate));
+  Path repeated = transform_path(transform_path(source, zoom), rotate);
+  assert(fabsf(composed.edges[0].from.x - 8) < 0.0001f && composed.edges[0].from.y == -194);
+  assert(composed.edges.len == repeated.edges.len);
+  assert(fabsf(composed.last.x - repeated.last.x) < 0.0001f);
+  assert(fabsf(composed.last.y - repeated.last.y) < 0.0001f);
+
+  Path reflected = transform_path(source, PathTransform{
+    .x_axis = Point{-1, 1}, .y_axis = Point{2, 1}, .translation = Point{4, 7},
+  });
+  assert(reflected.edges[0].from.x == 6 && reflected.edges[0].from.y == 5);
+  Path collapsed = transform_path(source, path_transform(0, 0, 0, Point{4, 7}));
+  assert(collapsed.edges.len == 0 && collapsed.last.x == 4 && collapsed.last.y == 7);
+}
+
+static bool stroke_contains(Path outline, Point at) {
+  int winding = 0;
+  for edge in outline.edges {
+    Point a = edge.from, b = edge.to;
+    double side = ((double)b.x - a.x) * ((double)at.y - a.y) - ((double)b.y - a.y) * ((double)at.x - a.x);
+    if (a.y <= at.y && b.y > at.y && side > 0) winding++;
+    if (b.y <= at.y && a.y > at.y && side < 0) winding--;
+  }
+  return winding != 0;
+}
+
+static void check_path_strokes() {
+  Path line = path();
+  add_polygon(line, [Point{0, 0}, Point{40, 0}], false);
+  PathStroke style = { .width = 10 };
+  Path butt = stroke_path(line, style);
+  assert(butt.low.x == 0 && butt.high.x == 40);
+  style.cap = StrokeCap::Square;
+  Path square = stroke_path(line, style);
+  assert(square.low.x == -5 && square.high.x == 45);
+  style.cap = StrokeCap::Round;
+  Path rounded = stroke_path(line, style);
+  assert(rounded.low.x == -5 && rounded.high.x == 45 && rounded.edges.len > square.edges.len);
+
+  Path corner = path();
+  add_polygon(corner, [Point{0, 30}, Point{15, 0}, Point{30, 30}], false);
+  Path miter = stroke_path(corner, PathStroke{ .width = 8 });
+  Path bevel = stroke_path(corner, PathStroke{ .width = 8, .join = StrokeJoin::Bevel });
+  Path round = stroke_path(corner, PathStroke{ .width = 8, .join = StrokeJoin::Round });
+  Path clipped = stroke_path(corner, PathStroke{ .width = 8, .join = StrokeJoin::MiterClip,
+    .miter_limit = 1.5f });
+  assert(miter.low.y < -8 && bevel.low.y > -2);
+  assert(round.low.y < -3.75f && round.low.y > -4.25f);
+  assert(miter.low.y < clipped.low.y && clipped.low.y < round.low.y);
+
+  Path open = path();
+  add_polygon(open, [Point{0, 0}, Point{18, 0}, Point{18, 18}, Point{0, 0}], false);
+  Path open_outline = stroke_path(open, PathStroke{ .width = 8 });
+  close_path(open);
+  Path closed_outline = stroke_path(open, PathStroke{ .width = 8 });
+  assert(closed_outline.low.x < open_outline.low.x - 2);
+  Path mirrored = transform_path(open, path_transform(0, -1, 1, Point{}));
+  Path reflected = stroke_path(mirrored, PathStroke{ .width = 8 });
+  assert(mirrored.contours[0].closed && fabsf(reflected.high.x + closed_outline.low.x) < 0.001f);
+
+  style = PathStroke{ .width = 6, .dashes = [5.0f, 4.0f, 3.0f] };
+  Path odd = stroke_path(line, style);
+  style.dashes = [5.0f, 4.0f, 3.0f, 5.0f, 4.0f, 3.0f];
+  Path even = stroke_path(line, style);
+  assert(odd.contours.len == even.contours.len && odd.edges.len == even.edges.len);
+  for i in 0..odd.edges.len { assert(odd.edges[i].to.x == even.edges[i].to.x); }
+  Path short_line = path();
+  add_polygon(short_line, [Point{0, 0}, Point{5, 0}], false);
+  assert(stroke_path(short_line, PathStroke{
+    .width = 6, .dashes = [10.0f, 10.0f], .dash_offset = 10 }).edges.len == 0);
+  assert(stroke_path(line, PathStroke{ .width = 6, .dashes = [0.0f, 0.0f] }).high.x == 40);
+
+  style = PathStroke{ .width = 6, .dashes = [10.0f, 10.0f], .dash_offset = -5 };
+  Path shifted = stroke_path(line, style);
+  style.dash_offset = 15;
+  Path wrapped = stroke_path(line, style);
+  assert(shifted.low.x == 5 && shifted.high.x == 35 && shifted.edges.len == wrapped.edges.len);
+  for i in 0..shifted.edges.len { assert(shifted.edges[i].to.x == wrapped.edges[i].to.x); }
+  assert(stroke_contains(shifted, Point{7, 0}) && !stroke_contains(shifted, Point{20, 0}));
+  style = PathStroke{ .width = 6, .dashes = [0.0f, 10.0f] };
+  assert(stroke_path(line, style).edges.len == 0);
+  style.cap = StrokeCap::Round;
+  Path dots = stroke_path(line, style);
+  assert(stroke_contains(dots, Point{10, 2}) && !stroke_contains(dots, Point{5, 0}));
+
+  Path loop = path();
+  add_polygon(loop, [Point{0, 0}, Point{26, 0}, Point{26, 26}, Point{0, 26}], true);
+  assert(!stroke_contains(stroke_path(loop, PathStroke{ .width = 8 }), Point{13, 13}));
+  Path seam = stroke_path(loop, PathStroke{ .width = 8, .dashes = [15.0f, 10.0f], .dash_offset = 3 });
+  assert(stroke_contains(seam, Point{-2, -2}));
+  assert(!stroke_contains(seam, Point{13, 13}) && !stroke_contains(seam, Point{16, 0}));
+
+  Path turn = path();
+  add_polygon(turn, [Point{0, 0}, Point{16, 0}, Point{0, 0.0001f}], false);
+  Path clipped_turn = stroke_path(turn, PathStroke{ .width = 4, .join = StrokeJoin::MiterClip,
+    .miter_limit = 2 });
+  assert(clipped_turn.high.x > 19.9f && clipped_turn.high.x < 20.01f);
+  assert(stroke_contains(clipped_turn, Point{5, 0}));
+}
+
+int main(string[] args) {
+  assert(sizeof(NativeShapePaint) == 108);
+  assert(sizeof(NativeQuadOutline) == 36);
+  assert(sizeof(NativeBoxShadow) == 168);
+  assert(sizeof(NativeSurfacePaint) == 64);
+  NativeQuadOutline outline = quad_outline(bounds(0, 0, 40, 10), Paint{
+    .radius = 3, .border = 1, .corner_radii = Corners{ .top_left = 50 },
+    .border_widths = Insets{ .top = 30 },
+  });
+  assert(outline.radii.top_left == 5 && outline.radii.top_right == 0);
+  assert(outline.widths.top == 10 && outline.widths.left == 0);
+  Background gradient = linear_gradient(90, color_stop(0xff0000ffu, 0.2f),
+    color_stop(0x0000ffffu, 0.8f));
+  FillVector values = gradient_values(bounds(0, 0, 200, 80), gradient);
+  assert(fabsf(values.x - 0.005f) < 0.000001f && fabsf(values.y) < 0.000001f);
+  assert(values.z == 0.2f && values.w == 0.8f);
+  gradient.angle = -180;
+  values = gradient_values(bounds(0, 0, 2000, 1), gradient);
+  assert(values.x == 0 && values.y == 1);
+  FillVector encoded_red = shape_color(rgb(0xff0000), 1);
+  FillVector srgb_red = shape_oklab(encoded_red, WindowColorSpace::SRGB);
+  FillVector p3_red = shape_oklab(encoded_red, WindowColorSpace::DisplayP3);
+  assert(fabsf(srgb_red.x - 0.627955f) < 0.00002f);
+  assert(fabsf(p3_red.x - 0.648574f) < 0.00002f);
+  assert(fabsf(p3_red.y - 0.262042f) < 0.00002f);
+  assert(fabsf(p3_red.z - 0.145002f) < 0.00002f);
+  check_arc_geometry();
+  check_path_transforms();
+  check_path_strokes();
+  if (args.len == 2) {
+    check_pixels(args[1]);
+    print("GPU fills, paths, layered shadows, borders, and text decorations passed.");
+  }
+  return 0;
+}

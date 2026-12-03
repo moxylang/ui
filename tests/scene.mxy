@@ -1,0 +1,30 @@
+#include "ui.mxy"
+using ui;
+
+void main() {
+  TextSpan[] sample = [
+    span("Moxy ", 15, Font::Semibold, rgb(0x162345)),
+    span("東京", 28, Font::Regular, rgb(0x326951)),
+  ];
+  Size text = rich_size(sample);
+  assert(text.w > 45 && text.h >= 24);
+  Element rich = rich_label(sample);
+  assert(rich.access.label == "Moxy 東京");
+  layout(rich, bounds(0, 0, 200, 40), {});
+  assert(rich.intrinsic.w == text.w && rich.intrinsic.h == text.h);
+
+  Path curve = path();
+  move_to(curve, Point{ .x = 8, .y = 4 });
+  quad_to(curve, Point{ .x = 24, .y = -20 }, Point{ .x = 40, .y = 4 });
+  close_path(curve);
+  assert(curve.edges.len > 3);
+  assert(curve.low.x == 8 && curve.high.x == 40);
+  assert(curve.low.y == -8 && curve.high.y == 4);
+  Segment start = curve.edges.first();
+  Segment end = curve.edges.last();
+  assert(start.from.x == end.to.x && start.from.y == end.to.y);
+
+  string[] lines = wrap_text("é\n\n東京", 20, 14, Font::Regular);
+  assert(lines[0] == "é" && lines[1] == "" && lines.slice(2, lines.len).join("") == "東京");
+  assert(mxp_text_step("é", 0, 1) == "é".len);
+}

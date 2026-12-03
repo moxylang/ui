@@ -1,0 +1,18 @@
+#if !defined(__wasi__) || defined(MX_WEB_THREADS)
+#include <pthread.h>
+
+static bool start_detached_workers(long count, void *(*work)(void *)) {
+  pthread_attr_t attributes;
+  if (pthread_attr_init(&attributes) != 0) return false;
+  defer pthread_attr_destroy(&attributes);
+  if (pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED) != 0 ||
+      pthread_attr_setstacksize(&attributes, 2 * 1024 * 1024) != 0) return false;
+  bool started = false;
+  for i in 0..count {
+    (void)i;
+    pthread_t thread;
+    if (pthread_create(&thread, &attributes, work, null) == 0) started = true;
+  }
+  return started;
+}
+#endif

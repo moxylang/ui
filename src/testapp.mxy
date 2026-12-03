@@ -1,0 +1,225 @@
+#include <math.h>
+
+namespace ui {
+  struct TestTimer { int id; double due; fn() run; }
+  struct TestWork { uint64_t id; BackgroundWork work; }
+  struct TestFrame { Window window; FrameCallback[] callbacks; }
+
+  ref struct HeadlessRuntime {
+    double time;
+    bool advancing;
+    string clipboard;
+    SurfacePixels? clipboard_image;
+    Display[] displays;
+    uint64_t activation_sequence;
+    uint64_t stack_sequence;
+    TestTimer[] timers;
+    TestWork[] jobs;
+  }
+
+  int run_headless(fn(App) -> int scenario) {
+    if (running != null || scenario == null) return 1;
+    App app = App{ .headless = HeadlessRuntime{}, .sleep_status = SystemSleepStatus::SleepEventsReady, .loop_started = true };
+    running = app;
+    int status = scenario(app);
+    finish_application(app);
+    return status;
+  }
+
+  // the app of a window driven by the headless runtime, or null for any other window
+  static App? headless_app(Window? window) {
+    if (window == null || window.token != 0 || window.id == 0) return null;
+    App? app = window.app;
+    return app != null && app.headless != null ? app : null;
+  }
+
+  static bool managed_headless_window(Window? window) { return headless_app(window) != null; }
+
+  static void raise_headless(Window window) {
+    App? app = window.app;
+    HeadlessRuntime? host = app != null ? app.headless : null;
+    if (host != null) window.stack_stamp = ++host.stack_sequence;
+  }
+
+  static void activate_headless(Window window) {
+    App? app = window.app;
+    if (app == null) return;
+    raise_headless(window);
+    if (window.active) return;
+    begin_entities(app);
+    defer finish_entities(app);
+    HeadlessRuntime? host = app.headless;
+    if (host != null) window.activation_stamp = ++host.activation_sequence;
+    set_window_active(window, true);
+  }
+
+  static void restore_headless_focus(App? app) {
+    if (app == null || app.stopping) return;
+    Window? next;
+    for candidate in app.windows {
+      if (!candidate.closed && candidate.visible &&
+          (next == null || candidate.activation_stamp > next.activation_stamp)) next = candidate;
+    }
+    if (next != null) activate_headless(next);
+  }
+
+  bool test_set_window_active(Window window, bool active) {
+    App? app = headless_app(window);
+    if (app == null || window.closed || app.stopping || app.quit_requested ||
+        (active && !window.visible)) return false;
+    begin_entities(app);
+    defer finish_entities(app);
+    if (active) activate_headless(window);
+    else set_window_active(window, false);
+    return true;
+  }
+
+  static void hide_headless_window(Window window) {
+    App? app = window.app;
+    begin_entities(app);
+    defer finish_entities(app);
+    set_window_visibility(window, false);
+    if (active_window(app) == window) {
+      set_window_active(window, false);
+      if (active_window(app) == null && !window.visible) restore_headless_focus(app);
+    }
+  }
+
+  bool test_set_visible(Window window, bool visible) {
+    App? app = headless_app(window);
+    if (app == null || window.closed || app.stopping) return false;
+    if (visible) show_window(window);
+    else hide_headless_window(window);
+    return true;
+  }
+
+  static int queue_test_timer(HeadlessRuntime host, int id, double seconds, fn() callback) {
+    double due = host.time + fmax(0, seconds);
+    if (!isfinite(due)) return 0;
+    long at = host.timers.len;
+    while (at > 0 && host.timers[at - 1].due > due) at--;
+    host.timers.insert(at, TestTimer{ .id = id, .due = due, .run = callback });
+    return id;
+  }
+
+  static void remove_test_timer(HeadlessRuntime host, int id) {
+    for index, timer in host.timers {
+      if (timer.id == id) {
+        host.timers.remove(index);
+        return;
+      }
+    }
+  }
+
+  static void remove_test_work(HeadlessRuntime host, uint64_t id) {
+    for index, job in host.jobs {
+      if (job.id == id) {
+        host.jobs.remove(index);
+        return;
+      }
+    }
+  }
+
+  // work is ready at the current time; only timers can move the clock ahead
+  static bool drain_test_work(App app, double until, int *remaining) {
+    HeadlessRuntime? host = app.headless;
+    if (host == null) return true;
+    while (!app.quit_requested) {
+      bool timer = host.timers.len > 0 && host.timers[0].due <= until;
+      bool worker = host.jobs.len > 0;
+      if (!timer && !worker) {
+        host.time = until;
+        return true;
+      }
+      if (*remaining == 0) return false;
+      (*remaining)--;
+      if (timer && (!worker || host.timers[0].due <= host.time)) {
+        TestTimer ready = host.timers[0];
+        host.timers.remove(0);
+        host.time = ready.due;
+        batch_entities(app, ready.run);
+      } else {
+        TestWork ready = host.jobs[0];
+        host.jobs.remove(0);
+        compute_background(ready.work);
+        if (!app.quit_requested) finish_background(ready.id, ready.work);
+      }
+    }
+    return true;
+  }
+
+  double test_time(App? app) {
+    HeadlessRuntime? host = app != null ? app.headless : null;
+    return host != null ? host.time : 0;
+  }
+
+  static bool settle_test_views(App app, double time, int *remaining) {
+    bool first_pass = true;
+    while (!app.quit_requested) {
+      if (!drain_test_work(app, time, remaining)) return false;
+      bool refreshed = false;
+      Window[] windows = app.windows;
+      for window in windows {
+        if (app.quit_requested) break;
+        if (!window.visible || window.closed || (!first_pass && !window.dirty)) continue;
+        if (*remaining == 0) return false;
+        (*remaining)--;
+        test_refresh(window);
+        refreshed = true;
+      }
+      if (!refreshed) break;
+      first_pass = false;
+    }
+    return true;
+  }
+
+  static bool test_can_drive(App? app) {
+    HeadlessRuntime? host = app != null ? app.headless : null;
+    return app != null && app == running && host != null && !host.advancing &&
+      !app.stopping && !app.quit_requested && app.entity_depth == 0 && !app.entity_draining;
+  }
+
+  bool test_run_until_parked(App? app) {
+    if (app == null || !test_can_drive(app)) return false;
+    HeadlessRuntime? host = app.headless;
+    if (host == null) return false;
+    // defer doesn't see the narrowing above, so it gets a non-optional handle
+    HeadlessRuntime driving = host;
+    driving.advancing = true;
+    defer driving.advancing = false;
+    int remaining = 10000;
+    return settle_test_views(app, host.time, &remaining);
+  }
+
+  bool test_advance_app(App? app, double seconds) {
+    if (app == null || !test_can_drive(app) || seconds < 0 || !isfinite(seconds)) return false;
+    HeadlessRuntime? host = app.headless;
+    if (host == null) return false;
+    double until = host.time + seconds;
+    if (!isfinite(until)) return false;
+    HeadlessRuntime driving = host;
+    driving.advancing = true;
+    defer driving.advancing = false;
+    int remaining = 10000;
+    if (!drain_test_work(app, until, &remaining)) return false;
+    if (app.quit_requested) return true;
+    TestFrame[] frames;
+    for window in app.windows {
+      if (!window.visible || window.closed || !window.frame_callbacks.len) continue;
+      frames.push(TestFrame{ .window = window, .callbacks = window.frame_callbacks });
+      window.frame_callbacks = null;
+    }
+    for frame in frames {
+      if (app.quit_requested) return true;
+      if (frame.window.closed) continue;
+      if (!frame.window.visible) {
+        FrameCallback[] pending = frame.window.frame_callbacks;
+        frame.window.frame_callbacks = frame.callbacks;
+        for callback in pending { frame.window.frame_callbacks.push(callback); }
+        continue;
+      }
+      run_frame_batch(frame.window, until, frame.callbacks);
+    }
+    return settle_test_views(app, until, &remaining);
+  }
+}

@@ -1,0 +1,77 @@
+namespace ui {
+  GridLength grid_auto() { return GridLength{}; }
+  GridLength grid_px(float points) { return GridLength{ .unit = GridUnit::Pixels, .value = points }; }
+  GridLength grid_percent(float value) {
+    return GridLength{ .unit = GridUnit::Percent, .value = value / 100 };
+  }
+  GridLength fr(float weight) { return GridLength{ .unit = GridUnit::Fraction, .value = weight }; }
+  GridLength min_content() { return GridLength{ .unit = GridUnit::MinContent }; }
+  GridLength max_content() { return GridLength{ .unit = GridUnit::MaxContent }; }
+
+  GridTrack minmax(GridLength min, GridLength max) { return GridTrack{ .min = min, .max = max }; }
+
+  GridTrack track(GridLength breadth) {
+    GridLength minimum = breadth.unit == GridUnit::Fraction ? grid_px(0) : breadth;
+    return minmax(minimum, breadth);
+  }
+
+  GridTrack fit_content(Length maximum) {
+    GridUnit unit = maximum.unit == Unit::Percent ? GridUnit::FitPercent : GridUnit::FitPixels;
+    return minmax(grid_auto(), GridLength{ .unit = unit, .value = maximum.value });
+  }
+
+  Element grid_tracks(GridTrack[] columns, GridTrack[] rows) {
+    Element e = div();
+    e.style.axis = Axis::Grid;
+    e.style.grid = GridTemplate{
+      .columns = columns, .rows = rows, .justify_tracks = AlignLines::Start, .align_tracks = AlignLines::Start,
+    };
+    return e;
+  }
+
+  GridPlacement grid_lines(int first, int last) { return GridPlacement{ .start = first, .end = last }; }
+  GridPlacement grid_span(int first, int count) { return GridPlacement{ .start = first, .span = count }; }
+
+  Element grid_place(Element e, GridPlacement row, GridPlacement column) {
+    e.style.grid_row = row;
+    e.style.grid_column = column;
+    return e;
+  }
+
+  static bool grid_absolute(Element e) {
+    if (e.style.position != Position::Absolute) return false;
+    GridPlacement row = e.style.grid_row;
+    GridPlacement column = e.style.grid_column;
+    return row.start != 0 || row.end != 0 || column.start != 0 || column.end != 0;
+  }
+
+  static NativeGridTracks native_tracks(GridTrack[] tracks, GridRepeat repeat) {
+    if (!tracks.len) return NativeGridTracks{};
+    GridTrack *data = (GridTrack *)calloc(tracks.len, sizeof(GridTrack));
+    if (data == null) return NativeGridTracks{};
+    for i, track in tracks { data[i] = track; }
+    return NativeGridTracks{ .data = data, .count = (uint32_t)tracks.len, .repeat = (int)repeat };
+  }
+
+  static void configure_grid(Style s, NativeLayoutConfig *config) {
+    GridTemplate template = s.grid;
+    config->grid.justify_items = config->align;
+    config->justify = (int)AlignLines::Start;
+    config->align_lines = (int)AlignLines::Start;
+    if (template == null) {
+      config->grid.uniform_columns = s.columns > 0 ? s.columns : 1;
+      return;
+    }
+    config->grid.columns = native_tracks(template.columns, template.repeat_columns);
+    config->grid.rows = native_tracks(template.rows, template.repeat_rows);
+    config->grid.auto_columns = native_tracks(template.auto_columns, GridRepeat::Once);
+    config->grid.auto_rows = native_tracks(template.auto_rows, GridRepeat::Once);
+    config->grid.flow = (int)template.flow;
+    config->justify = (int)template.justify_tracks;
+    config->align_lines = (int)template.align_tracks;
+    if (template.justify_items != GridAlign::Inherit) config->grid.justify_items = (int)template.justify_items;
+    if (template.align_items != GridAlign::Inherit) config->align = (int)template.align_items;
+    if (template.column_gap.unit != Unit::Auto) config->gap_x = template.column_gap;
+    if (template.row_gap.unit != Unit::Auto) config->gap_y = template.row_gap;
+  }
+}

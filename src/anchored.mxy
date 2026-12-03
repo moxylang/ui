@@ -1,0 +1,144 @@
+namespace ui {
+  enum AnchorCorner { TopLeft, TopRight, BottomLeft, BottomRight }
+  enum AnchorSpace { InPlace, Window, Local }
+  enum AnchorFit { SwitchCorner, Snap }
+
+  struct AnchorOptions {
+    AnchorCorner corner;
+    AnchorCorner target_corner;
+    AnchorSpace space;
+    AnchorFit fit;
+    Point position;
+    Point offset;
+    Insets margin;
+  }
+
+  ref struct ElementAnchor {
+    weak Element target;
+    AnchorOptions options;
+    bool attached;
+  }
+
+  struct AnchorSlot {
+    Element element;
+    Bounds area;
+    Bounds clip;
+  }
+
+  struct AnchorPass {
+    Bounds viewport;
+    uint64_t stamp;
+    AnchorSlot[] slots;
+  }
+
+  static AnchorPass *layout_anchors;
+  static uint64_t layout_stamp;
+
+  Element anchored(Element element, AnchorOptions options) {
+    element.anchor = ElementAnchor{ .options = options };
+    return element;
+  }
+
+  Element anchored_to(Element element, Element target, AnchorOptions options) {
+    element.anchor = ElementAnchor{ .target = target, .options = options, .attached = true };
+    return element;
+  }
+
+  static bool right_corner(AnchorCorner corner) {
+    return corner == AnchorCorner::TopRight || corner == AnchorCorner::BottomRight;
+  }
+
+  static bool bottom_corner(AnchorCorner corner) {
+    return corner == AnchorCorner::BottomLeft || corner == AnchorCorner::BottomRight;
+  }
+
+  static float anchor_overflow(float start, float extent, float low, float high) {
+    return max(0, low - start) + max(0, start + extent - high);
+  }
+
+  static float fit_anchor_axis(float point, float target_size, float offset, float extent,
+    float low, float high, bool end, bool target_end, bool attached, bool flip) {
+    float origin = point + (target_end ? target_size : 0) + offset - (end ? extent : 0);
+    if (flip) {
+      float alternate = point + (target_end ? 0 : target_size) - (attached ? offset : -offset)
+        - (end ? 0 : extent);
+      float overflow = anchor_overflow(origin, extent, low, high);
+      float other = anchor_overflow(alternate, extent, low, high);
+      if (attached ? other < overflow : overflow > 0 && other == 0) origin = alternate;
+    }
+    return clamp(origin, low, max(low, high - extent));
+  }
+
+  static Bounds anchored_bounds(AnchorOptions options, Bounds target, Size size, Bounds viewport,
+    bool attached) {
+    Bounds limit = inset_bounds(viewport, options.margin);
+    bool flip = attached || options.fit == AnchorFit::SwitchCorner;
+    float x = fit_anchor_axis(target.x, target.w, options.offset.x, size.w, limit.x,
+      limit.x + limit.w, right_corner(options.corner), attached && right_corner(options.target_corner),
+      attached, flip);
+    float y = fit_anchor_axis(target.y, target.h, options.offset.y, size.h, limit.y,
+      limit.y + limit.h, bottom_corner(options.corner), attached && bottom_corner(options.target_corner),
+      attached, flip);
+    return bounds(x, y, size.w, size.h);
+  }
+
+  static void queue_anchor(Element element, Bounds area, Bounds clip) {
+    element.anchor_hidden = true;
+    layout_anchors->slots.push(AnchorSlot{ .element = element, .area = area, .clip = clip });
+  }
+
+  static void queue_anchors(Element parent) {
+    for item in parent.children {
+      if (item.anchor == null) continue;
+      if (parent.focus_only) {
+        item.anchor_hidden = true;
+        continue;
+      }
+      Bounds area = inset_bounds(parent.bounds, parent.style.padding);
+      Point offset = scroll_translation(parent, parent.scroll_position);
+      area.x += offset.x;
+      area.y += offset.y;
+      queue_anchor(item, area, child_clip(parent));
+    }
+  }
+
+  static bool place_anchor(AnchorSlot slot, ScrollPositions scrolls) {
+    Element element = slot.element;
+    ElementAnchor? anchor = element.anchor;
+    if (anchor == null) return true;
+    AnchorOptions options = anchor.options;
+    Bounds point = bounds(slot.area.x, slot.area.y, 0, 0);
+    if (anchor.attached) {
+      Element? target = anchor.target;
+      if (target == null) return true;
+      if (target.layout_stamp != layout_anchors->stamp) return false;
+      Bounds visible = intersect(target.clip, target.bounds);
+      if (target.focus_only || target.style.opacity <= 0 || visible.w <= 0 || visible.h <= 0) return true;
+      point = target.bounds;
+    } else if (options.space == AnchorSpace::Window) {
+      point.x = options.position.x;
+      point.y = options.position.y;
+    } else if (options.space == AnchorSpace::Local) {
+      point.x += options.position.x;
+      point.y += options.position.y;
+    }
+    Size size = child_size(element, slot.area, Axis::Overlay, Align::Start);
+    Bounds rect = anchored_bounds(options, point, size, layout_anchors->viewport, anchor.attached);
+    place(element, rect, slot.clip, scrolls);
+    return true;
+  }
+
+  static void place_anchors(ScrollPositions scrolls) {
+    // a trigger may be a later sibling or another anchored element
+    while (layout_anchors->slots.len > 0) {
+      AnchorSlot[] pending = layout_anchors->slots;
+      layout_anchors->slots = [];
+      bool placed = false;
+      for slot in pending {
+        if (place_anchor(slot, scrolls)) placed = true;
+        else layout_anchors->slots.push(slot);
+      }
+      if (!placed) break;
+    }
+  }
+}

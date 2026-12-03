@@ -1,0 +1,117 @@
+namespace ui {
+  ref struct IdleSleepGuard {
+    void *native;
+    bool simulated;
+  }
+
+  // a guard dropped without release_idle_sleep still gives its native assertion back
+  impl Drop for IdleSleepGuard {
+    void drop() {
+      if (self.native != null) mxp_release_idle_sleep(self.native);
+    }
+  }
+
+  ref struct IdleSleepLink { weak IdleSleepGuard guard; }
+
+  ref struct IdleSleepRequest {
+    int id;
+    int task;
+    fn(Result<IdleSleepGuard>) complete;
+  }
+
+  static int idle_sleep_serial;
+
+  bool idle_sleep_active(IdleSleepGuard? guard) {
+    return guard != null && (guard.simulated ||
+      (guard.native != null && mxp_idle_sleep_active(guard.native) != 0));
+  }
+
+  void release_idle_sleep(IdleSleepGuard? guard) {
+    if (guard == null) return;
+    void *handle = guard.native;
+    guard.native = null;
+    guard.simulated = false;
+    if (handle != null) mxp_release_idle_sleep(handle);
+  }
+
+  static void record_idle_sleep(App app, IdleSleepGuard guard) {
+    IdleSleepLink[] live = [];
+    for link in app.idle_sleep_guards {
+      IdleSleepGuard? existing = link.guard;
+      if (existing != null && (existing.native != null || existing.simulated)) live.push(link);
+    }
+    live.push(IdleSleepLink{ .guard = guard });
+    app.idle_sleep_guards = live;
+  }
+
+  static void idle_sleep_result(int id, void *handle, const char *error) {
+    App? app = running;
+    IdleSleepRequest? request = app != null && app.idle_sleep_requests.has(id)
+      ? app.idle_sleep_requests[id] : null;
+    if (app == null || request == null || app.stopping || app.quit_requested) {
+      if (handle != null) mxp_release_idle_sleep(handle);
+      return;
+    }
+    app.idle_sleep_requests.remove(id);
+    fn(Result<IdleSleepGuard>) complete = request.complete;
+    request.complete = null;
+    begin_entities(app);
+    defer finish_entities(app);
+    bool simulated = app.headless != null && error == null;
+    if (handle == null && !simulated) {
+      complete(Err(error != null ? string(error) : "Could not prevent idle sleep."));
+      return;
+    }
+    IdleSleepGuard guard = IdleSleepGuard{ .native = handle, .simulated = simulated };
+    record_idle_sleep(app, guard);
+    complete(Ok(guard));
+  }
+
+  static bool valid_sleep_reason(string reason) {
+    if (reason == null || reason.trim().is_empty()) return false;
+    long at = 0;
+    while (at < reason.len) {
+      int width = utf8_width(reason, at);
+      if (width == 0 || reason[at] == 0) return false;
+      at += width;
+    }
+    return true;
+  }
+
+  IdleSleepRequest? prevent_idle_sleep(App? app, string reason, fn(Result<IdleSleepGuard>) complete) {
+    if (app == null || app != running || app.stopping || app.quit_requested || complete == null)
+      return null;
+    int id = ++idle_sleep_serial;
+    IdleSleepRequest request = IdleSleepRequest{ .id = id, .complete = complete };
+    app.idle_sleep_requests[id] = request;
+    request.task = after(0, () => {
+      request.task = 0;
+      if (!valid_sleep_reason(reason))
+        idle_sleep_result(id, null, "Provide a nonempty UTF-8 reason for preventing idle sleep.");
+      else if (headless_running()) idle_sleep_result(id, null, null);
+      else mxp_inhibit_idle_sleep(id, reason, idle_sleep_result);
+    });
+    return request;
+  }
+
+  bool cancel_idle_sleep(IdleSleepRequest request) {
+    App? app = running;
+    if (app == null || request == null || !app.idle_sleep_requests.has(request.id) ||
+        app.idle_sleep_requests[request.id] != request) return false;
+    app.idle_sleep_requests.remove(request.id);
+    request.complete = null;
+    if (request.task != 0) {
+      cancel_task(request.task);
+      request.task = 0;
+    } else if (app.headless == null) mxp_cancel_idle_sleep(request.id);
+    return true;
+  }
+
+  static void clear_idle_sleep(App app) {
+    IdleSleepRequest[] pending = [];
+    for id in app.idle_sleep_requests { pending.push(app.idle_sleep_requests[id]); }
+    for request in pending { cancel_idle_sleep(request); }
+    for link in app.idle_sleep_guards { release_idle_sleep(link.guard); }
+    app.idle_sleep_guards = null;
+  }
+}

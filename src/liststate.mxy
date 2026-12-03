@@ -1,0 +1,135 @@
+#include <limits.h>
+
+namespace ui {
+  enum ListFollowMode { Normal, Tail }
+
+  struct ListPosition { int index; float offset; }
+  struct ListFocus { string id; int index; }
+
+  ref struct ListState {
+    int count;
+    float estimate;
+    float measured_width;
+    map[int, float] heights;
+    map[int, double] deltas;
+    ListPosition position;
+    ListPosition requested;
+    bool pending;
+    ListFollowMode follow_mode;
+    bool following_tail;
+    ListFocus focus;
+  }
+
+  ListState list_state(int count, float estimate) {
+    return ListState{ .count = count > 0 ? count : 0,
+      .estimate = isfinite(estimate) && estimate >= 1 ? estimate : 24,
+      .measured_width = -1 };
+  }
+
+  ListPosition list_position(ListState? state) {
+    return state != null ? state.position : ListPosition{};
+  }
+
+  bool list_is_following_tail(ListState? state) {
+    return state != null && state.following_tail;
+  }
+
+  void list_set_follow_mode(Window? window, ListState? state, ListFollowMode mode) {
+    if (state == null) return;
+    state.follow_mode = mode;
+    state.following_tail = mode == ListFollowMode::Tail;
+    invalidate(window);
+  }
+
+  void list_pause_following_tail(Window window, ListState state) {
+    if (!list_is_following_tail(state)) return;
+    state.following_tail = false;
+    invalidate(window);
+  }
+
+  static float list_height(ListState state, int index) {
+    return state.heights.get_or(index, state.estimate);
+  }
+
+  static void remember_height(ListState state, int index, float height) {
+    double change = (double)height - list_height(state, index);
+    if (!change) return;
+    state.heights[index] = height;
+    // update ancestors across the full index space so appending can reuse the sparse tree
+    for (int64_t slot = (int64_t)index + 1; slot <= INT_MAX; slot += slot & -slot) {
+      int key = (int)slot;
+      state.deltas[key] = state.deltas.get_or(key, 0.0) + change;
+    }
+  }
+
+  static double list_prefix(ListState state, int index) {
+    double height = (double)index * state.estimate;
+    for (int slot = index; slot > 0; slot -= slot & -slot) {
+      height += state.deltas.get_or(slot, 0.0);
+    }
+    return height;
+  }
+
+  static int list_index_at(ListState state, double offset) {
+    int low = 0, high = state.count;
+    while (low < high) {
+      int middle = low + (high - low) / 2;
+      if (list_prefix(state, middle + 1) <= offset) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  }
+
+  static ListPosition list_at(ListState state, double offset) {
+    int index = list_index_at(state, offset);
+    return ListPosition{ .index = index, .offset = (float)fmax(0, offset - list_prefix(state, index)) };
+  }
+
+  static void request_list_position(ListState state, ListPosition position) {
+    state.requested = position;
+    state.pending = true;
+  }
+
+  void list_scroll_to(Window window, ListState? state, int index, float offset) {
+    if (state == null) return;
+    index = index < 0 ? 0 : (index > state.count ? state.count : index);
+    state.following_tail = state.follow_mode == ListFollowMode::Tail && index == state.count;
+    if (!state.following_tail) {
+      request_list_position(state, ListPosition{ .index = index,
+        .offset = isfinite(offset) && offset > 0 && index < state.count ? offset : 0 });
+    }
+    invalidate(window);
+  }
+
+  bool list_splice(Window window, ListState? state, int start, int removed, int inserted) {
+    if (state == null || start < 0 || start > state.count || removed < 0 ||
+        removed > state.count - start || inserted < 0 || inserted > INT_MAX - (state.count - removed))
+      return false;
+    if (!removed && !inserted) return true;
+    int end = start + removed;
+    int change = inserted - removed;
+    if (state.focus.id != null) {
+      if (state.focus.index >= end) state.focus.index += change;
+      else if (state.focus.index >= start) state.focus = ListFocus{};
+    }
+    ListPosition anchor = state.pending ? state.requested : state.position;
+    if (!state.count) anchor = ListPosition{};
+    else if (anchor.index >= end) anchor.index += change;
+    else if (anchor.index >= start) anchor = ListPosition{ .index = start };
+
+    bool append = start == state.count;
+    state.count += change;
+    if (!append) {
+      map[int, float] previous = state.heights;
+      state.heights = null;
+      state.deltas = null;
+      for index, height in previous {
+        if (index < start) remember_height(state, index, height);
+        else if (index >= end) remember_height(state, index + change, height);
+      }
+    }
+    request_list_position(state, anchor);
+    invalidate(window);
+    return true;
+  }
+}

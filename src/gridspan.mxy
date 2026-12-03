@@ -1,0 +1,216 @@
+namespace ui {
+  enum GridGrowthRound {
+    IntrinsicMinimum, ContentMinimum, AutoMinimum, MaxContentMinimum, IntrinsicMaximum, MaxContentMaximum
+  }
+
+  static bool grid_growth_track(GridTrack style, GridGrowthRound round, float basis) {
+    switch (round) {
+      case GridGrowthRound::IntrinsicMinimum: return isnan(grid_track_size(style.min, basis));
+      case GridGrowthRound::ContentMinimum:
+        return style.min.unit == GridUnit::MinContent || style.min.unit == GridUnit::MaxContent;
+      case GridGrowthRound::AutoMinimum:
+        return style.min.unit == GridUnit::Auto && style.max.unit != GridUnit::MinContent;
+      case GridGrowthRound::MaxContentMinimum: return style.min.unit == GridUnit::MaxContent;
+      case GridGrowthRound::IntrinsicMaximum: return isnan(grid_track_size(style.max, basis));
+      case GridGrowthRound::MaxContentMaximum:
+        return style.max.unit == GridUnit::Auto || style.max.unit >= GridUnit::MaxContent ||
+          (style.max.unit == GridUnit::Percent && isnan(basis));
+    }
+    return false;
+  }
+
+  static bool grid_span_has_growth(GridSizedTrack *tracks, int count, GridGrowthRound round, float basis) {
+    for (int i = 0; i < count; i++) {
+      if (grid_growth_track(tracks[i].style, round, basis)) return true;
+    }
+    return false;
+  }
+
+  static float grid_fractional_contribution(GridSizedTrack *tracks, int count, float contribution) {
+    float fixed = 0, factors = 0;
+    for (int i = 0; i < count; i++) {
+      GridSizedTrack *track = &tracks[i];
+      if (track->style.max.unit == GridUnit::Fraction) factors += flex_nonnegative(track->style.max.value);
+      else fixed += track->base;
+    }
+    return fixed + fmaxf(contribution - fixed, 0) * fminf(factors, 1);
+  }
+
+  static float grid_spanning_contribution(GridSizingJob *job, GridContributions *pass, uint32_t index,
+    GridGrowthRound round, bool fractional, float basis) {
+    NativeLayoutItem *node = &job->nodes[index];
+    GridSizingCache *item = &job->items[index];
+    Size area = grid_cached_area(job, pass, node, index);
+    Size margin = grid_measure_margins(node, area, grid_baseline_shim(job, pass, node, (int)index));
+    float margins = grid_basis(margin, pass->horizontal);
+    bool minimum = round == GridGrowthRound::IntrinsicMinimum;
+    float floor = 0;
+    if (minimum) {
+      floor = grid_minimum_contribution(pass, item, node, index, margin, fractional) + margins;
+      if (pass->axis->available >= 0 || node->overflow == (int)Overflow::Scroll) return floor;
+    }
+
+    bool maximum = round == GridGrowthRound::AutoMinimum || round == GridGrowthRound::MaxContentMinimum ||
+      round == GridGrowthRound::MaxContentMaximum;
+    float contribution = grid_content_contribution(pass, item, node, index, margin, maximum) + margins;
+    if (!minimum && round != GridGrowthRound::AutoMinimum) return contribution;
+
+    GridSizedTrack *tracks = pass->axis->tracks;
+    contribution = fminf(contribution, grid_span_limit(tracks, item->span, basis, true));
+    if (minimum) contribution = fmaxf(floor, contribution);
+    if (fractional) contribution = grid_fractional_contribution(&tracks[item->span.start],
+      item->span.end - item->span.start, contribution);
+    return minimum ? fmaxf(floor, contribution) : contribution;
+  }
+
+  static bool grid_preferred_growth(GridUnit max, bool maximum) {
+    return maximum ? max >= GridUnit::MaxContent : max == GridUnit::Auto || max >= GridUnit::MinContent;
+  }
+
+  static void grid_plan_span_growth(GridSizedTrack *tracks, int count, GridGrowthRound round,
+    GridGrowthRound target, float basis, float contribution, bool fractional, bool scroll) {
+    bool limits = round >= GridGrowthRound::IntrinsicMaximum;
+    bool maximum = round >= GridGrowthRound::AutoMinimum;
+    float used = 0, factors = 0;
+    for (int i = 0; i < count; i++) {
+      GridSizedTrack *track = &tracks[i];
+      used += grid_growth_size(track, limits);
+      bool affected = grid_growth_track(track->style, target, basis);
+      if (fractional && affected && track->style.max.unit == GridUnit::Fraction)
+        factors += flex_nonnegative(track->style.max.value);
+    }
+    if (contribution <= used) return;
+
+    bool has_preferred = false;
+    for (int i = 0; i < count; i++) {
+      GridSizedTrack *track = &tracks[i];
+      bool affected = grid_growth_track(track->style, target, basis) &&
+        (!fractional || track->style.max.unit == GridUnit::Fraction);
+      track->share = !affected ? 0 : factors > 0 ? flex_nonnegative(track->style.max.value) : 1;
+      track->ceiling = track->limit;
+      if (limits) {
+        if (track->growable || track->limit == INFINITY) track->ceiling = track->cap;
+      } else if (target != round) track->ceiling = INFINITY;
+      else if (scroll || round == GridGrowthRound::AutoMinimum)
+        track->ceiling = fminf(track->limit, track->cap);
+      has_preferred |= affected && grid_preferred_growth(track->style.max.unit, maximum);
+    }
+    float remaining = grid_distribute_growth(tracks, count, contribution - used, limits);
+    if (remaining > 0.000001f) {
+      for (int i = 0; i < count; i++) {
+        GridSizedTrack *track = &tracks[i];
+        track->ceiling = track->cap;
+        if (!limits && has_preferred && !grid_preferred_growth(track->style.max.unit, maximum)) track->share = 0;
+      }
+      grid_distribute_growth(tracks, count, remaining, limits);
+    }
+    for (int i = 0; i < count; i++) {
+      GridSizedTrack *track = &tracks[i];
+      track->planned = fmaxf(track->planned, track->increase);
+      track->increase = 0;
+    }
+  }
+
+  static void grid_run_span_round(GridSizingJob *job, GridContributions *pass, int head,
+    GridGrowthRound round, bool fractional) {
+    GridSizedTrack *tracks = pass->axis->tracks;
+    float basis = grid_basis(pass->basis, pass->horizontal);
+    for (int index = head; index >= 0; index = job->items[index].next) {
+      GridRange span = job->items[index].span;
+      GridSizedTrack *start = &tracks[span.start];
+      int count = span.end - span.start;
+      GridGrowthRound target = round;
+      if (round == GridGrowthRound::IntrinsicMinimum && !grid_crosses_intrinsic(pass->axis, span)) continue;
+      if (round == GridGrowthRound::AutoMinimum &&
+          grid_span_has_growth(start, count, GridGrowthRound::MaxContentMinimum, basis))
+        target = GridGrowthRound::MaxContentMinimum;
+      if (!grid_span_has_growth(start, count, target, basis)) continue;
+      float contribution = grid_spanning_contribution(job, pass, (uint32_t)index, round, fractional, basis);
+      if (contribution <= 0) continue;
+      bool scroll = round <= GridGrowthRound::ContentMinimum &&
+        job->nodes[index].overflow == (int)Overflow::Scroll;
+      grid_plan_span_growth(start, count, round, target, basis, contribution, fractional, scroll);
+    }
+    // Apply the largest increase requested by any item in this batch.
+    for (int i = 0; i < pass->axis->length; i++) {
+      GridSizedTrack *track = &tracks[i];
+      if (round < GridGrowthRound::IntrinsicMaximum) track->base += track->planned;
+      else {
+        track->growable = track->planned > 0 && round == GridGrowthRound::IntrinsicMaximum;
+        if (track->planned > 0) track->limit = grid_growth_size(track, true) + track->planned;
+      }
+      track->planned = 0;
+    }
+  }
+
+  static void grid_run_span_batch(GridSizingJob *job, GridContributions *pass, int head, bool fractional) {
+    grid_run_span_round(job, pass, head, GridGrowthRound::IntrinsicMinimum, fractional);
+    grid_run_span_round(job, pass, head, GridGrowthRound::ContentMinimum, fractional);
+    if (pass->axis->available == -1)
+      grid_run_span_round(job, pass, head, GridGrowthRound::AutoMinimum, fractional);
+    grid_run_span_round(job, pass, head, GridGrowthRound::MaxContentMinimum, fractional);
+    for (int i = 0; i < pass->axis->length; i++) {
+      GridSizedTrack *track = &pass->axis->tracks[i];
+      track->limit = fmaxf(track->base, track->limit);
+    }
+    if (!fractional) {
+      grid_run_span_round(job, pass, head, GridGrowthRound::IntrinsicMaximum, false);
+      grid_run_span_round(job, pass, head, GridGrowthRound::MaxContentMaximum, false);
+    }
+  }
+
+  static void grid_resolve_intrinsic_tracks(GridSizingJob *job, GridContributions *pass, float basis) {
+    GridSizingAxis *axis = pass->axis;
+    int fractional_batch = (axis->length - 1) / 2 + 1;
+    for (int i = 1; i <= fractional_batch; i++) { job->batches[i] = -1; }
+    for i in 0..job->count {
+      NativeLayoutItem *node = &job->nodes[i];
+      if (node->absolute) continue;
+      GridSizingCache *item = &job->items[i];
+      GridRange span = grid_track_span(axis, pass->horizontal ? node->column : node->row);
+      item->span = span;
+      int length = (span.end - span.start + 1) / 2;
+      int batch = grid_crosses_fraction(axis, span) ? fractional_batch : length;
+      item->next = job->batches[batch];
+      job->batches[batch] = (int)i;
+    }
+
+    for (int index = job->batches[1]; index >= 0; index = job->items[index].next) {
+      NativeLayoutItem *node = &job->nodes[index];
+      GridSizedTrack *track = &axis->tracks[job->items[index].span.start];
+      if (grid_track_needs_content(track->style, basis))
+        grid_single_contribution(job, pass, (uint32_t)index, node, track);
+    }
+    for (int i = 0; i < axis->length; i++) {
+      GridSizedTrack *track = &axis->tracks[i];
+      if (track->planned > 0 && track->limit == INFINITY) track->limit = track->planned;
+      track->limit = fmaxf(track->base, fmaxf(track->limit, track->planned));
+      track->planned = 0;
+    }
+    for (int batch = 2; batch <= fractional_batch; batch++) {
+      if (job->batches[batch] >= 0) grid_run_span_batch(job, pass, job->batches[batch], batch == fractional_batch);
+    }
+  }
+
+  static float grid_size_axis(GridSizingJob *job, GridSizingAxis *axis, GridSizingAxis *other,
+    Size basis, bool horizontal, bool use_base) {
+    float available = grid_basis(basis, horizontal);
+    bool fixed = grid_reset_axis(axis, available);
+    if (horizontal) grid_probe_baselines(job, other, basis);
+    if (fixed) return grid_used_space(axis);
+    other->alignment_gutter = grid_other_gutter(other, grid_basis(basis, !horizontal), use_base);
+    GridContributions pass = grid_contribution_pass(job, axis, other, basis, horizontal, use_base);
+    grid_resolve_intrinsic_tracks(job, &pass, available);
+    grid_maximise_tracks(axis);
+    float fraction = 0;
+    if (axis->has_fraction) {
+      if (!isnan(available)) {
+        if (available > grid_used_space(axis)) fraction = grid_fraction(axis->tracks, axis->length, available);
+      } else if (!horizontal || axis->available != -2) {
+        fraction = grid_indefinite_fraction(job, &pass);
+      }
+    }
+    grid_expand_track_sizes(axis, fraction, available);
+    return grid_used_space(axis);
+  }
+}

@@ -1,0 +1,110 @@
+#include "ui.mxy"
+using ui;
+
+static void label_wrap(string value, float width) {
+  Element label = wrapped_label(value, 15, Font::Regular, rgb(0));
+  layout(label, bounds(0, 0, width, 180), {});
+  assert(label.text_lines.len > 1);
+  string[] parts = [];
+  for line in label.text_lines {
+    assert(text_width(line.text.trim(), 15, Font::Regular) <= width + 0.1f);
+    parts.push(line.text);
+  }
+  assert(parts.join("") == value);
+}
+
+static void editor_wrap(float width) {
+  TextInput input = rich_text_input([
+    formatted_span("width changes, including ", TextFormat{ .size = 15 }),
+    formatted_span("café, 東京, and ", TextFormat{ .size = 15, .effects = Bold }),
+    formatted_span("العربية.", TextFormat{ .size = 15, .effects = Underline }),
+  ]);
+  Window window = test_window(width + 24, 126, (Window target) =>
+    text_area(target, "document", input, "Notes", 126, ControlTheme{}))!;
+  assert(test_dispatch(window, Event{ .kind = EventKind::Key, .key = KeyTab }));
+  assert(test_dispatch(window, Event{ .kind = EventKind::Key, .key = KeyHome }));
+  assert(input.area.lines.len > 1);
+  long start = 0;
+  for line in input.area.lines {
+    assert(line.start == start && line.end > start && line.next == line.end);
+    long end = line.end;
+    while (end > start && input.value[end - 1] == ' ') end--;
+    TextSpan[] visible = text_spans(input.value, input.style.formats, start, end);
+    assert(rich_size(visible).w <= input.area.width + 0.1f);
+    start = line.next;
+  }
+  assert(start == input.value.len);
+  close_window(window);
+}
+
+static float period_position(void *shape, string value, bool right) {
+  assert(shape != null);
+  ShapedGlyph[] glyphs = [];
+  mxp_rich_glyphs(shape, add_shaped_glyph, &glyphs);
+  float period = -1, left = INFINITY, edge = -INFINITY;
+  for glyph in glyphs {
+    assert(glyph.start >= 0 && glyph.end <= value.len);
+    if (glyph.start == value.len - 1) period = glyph.origin.x + glyph.advance * 0.25f;
+    else {
+      left = min(left, glyph.origin.x);
+      edge = max(edge, glyph.origin.x);
+    }
+  }
+  assert(isfinite(left) && period >= 0);
+  assert(right ? period > edge : period < left);
+  return period;
+}
+
+static void paragraph_direction(string prefix, string tail, TextDirection direction) {
+  float width = text_width(prefix, 15, Font::Regular) + 1;
+  string value = prefix + tail;
+  Element label = wrapped_label(value, 15, Font::Regular, rgb(0));
+  layout(label, bounds(0, 0, width, 126), {});
+  assert(label.text_lines.len == 2);
+  TextLine wrapped = label.text_lines[1];
+  assert(wrapped.text == tail && wrapped.direction == direction);
+  void *shape = rich_directed_line([span(wrapped.text, 15, Font::Regular, rgb(0))], 0, wrapped.direction);
+  defer mxp_rich_free(shape);
+  period_position(shape, tail, direction == TextDirection::LeftToRight);
+
+  TextInput input = rich_text_input([formatted_span(value, TextFormat{ .size = 15 })]);
+  Window window = test_window(width + 24, 126, (Window target) =>
+    text_area(target, "document", input, "Notes", 126, ControlTheme{}))!;
+  assert(test_dispatch(window, Event{ .kind = EventKind::Key, .key = KeyTab }));
+  assert(test_dispatch(window, Event{ .kind = EventKind::Key, .key = KeyHome }));
+  assert(input.area.lines.len == 2);
+  EditorLine continuation = input.area.lines[1];
+  assert(continuation.start == prefix.len && continuation.end == value.len);
+  assert(continuation.text == tail && continuation.direction == direction);
+  void *editor = editor_shape(continuation, rgb(0));
+  defer mxp_rich_free(editor);
+  float x = period_position(editor, tail, direction == TextDirection::LeftToRight);
+  assert(hit_line(continuation, x) >= value.len - 1);
+  float caret = line_x(continuation, value.len);
+  assert(direction == TextDirection::LeftToRight ? caret > x : caret < x);
+  close_window(window);
+
+  Element hard = wrapped_label(prefix + "\n" + tail, 15, Font::Regular, rgb(0));
+  layout(hard, bounds(0, 0, width, 126), {});
+  assert(hard.text_lines.len == 2 && hard.text_lines[1].direction == TextDirection::Auto);
+}
+
+void main() {
+  paragraph_direction("MMMMMMMM ", "العربية.", TextDirection::LeftToRight);
+  paragraph_direction("العربيةالعربيةالعربية ", "Latin.", TextDirection::RightToLeft);
+  string phrase = "The same text reflows as the available width changes, including café, 東京, and العربية.";
+  for width in [286, 302] {
+    label_wrap(phrase, width);
+    editor_wrap(width);
+  }
+  label_wrap("تبدأ العربية ثم English words (123) ثم تنتهي العربية.", 123);
+#ifdef __linux__
+  {
+    label_wrap(phrase, 29);
+    string[] graphemes = ["a", "👩‍💻", "é", "🇯🇵", "z"];
+    string[] lines = wrap_text(graphemes.join(""), 1, 15, Font::Regular);
+    assert(lines.len == graphemes.len);
+    for i, line in lines { assert(line == graphemes[i]); }
+  }
+#endif
+}

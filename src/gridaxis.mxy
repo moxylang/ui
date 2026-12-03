@@ -1,0 +1,226 @@
+namespace ui {
+  struct GridSizedTrack {
+    GridTrack style;
+    float base;
+    float limit;
+    float cap;
+    float increase;
+    float planned;
+    float share;
+    float ceiling;
+    bool growable;
+    bool collapsed;
+  }
+
+  struct GridSizingAxis {
+    GridSizedTrack *tracks;
+    int length;
+    GridAxisShape shape;
+    float available;
+    float alignment_gutter;
+    AlignLines align;
+    bool has_percent;
+    bool has_fraction;
+  }
+
+  static GridTrack grid_track_definition(NativeGridTracks explicit, NativeGridTracks implicit,
+    int line, int explicit_count, int uniform) {
+    if (line >= 0 && line < explicit_count) {
+      if (explicit.count > 0) return explicit.data[(uint32_t)line % explicit.count];
+      if (uniform > 0) return track(fr(1));
+    }
+    if (implicit.count == 0) return GridTrack{};
+    uint32_t index;
+    if (line < 0) index = (implicit.count - (uint32_t)(-line) % implicit.count) % implicit.count;
+    else index = (uint32_t)(line - explicit_count) % implicit.count;
+    return implicit.data[index];
+  }
+
+  static void grid_prepare_axis(GridSizingAxis *axis, NativeGridTracks explicit, NativeGridTracks implicit,
+    int uniform, Length gap, GridTrackLinks *links) {
+    GridLength zero = grid_px(0);
+    GridLength gutter = gap.unit == Unit::Percent ? GridLength{GridUnit::Percent, flex_nonnegative(gap.value)}
+      : grid_px(flex_nonnegative(gap.value));
+    int count = (axis->length - 1) / 2;
+    int last_live = -1;
+    for (int i = 0; i < count; i++) {
+      int line = axis->shape.start + i;
+      bool collapsed = links && links[i].collapsed;
+      GridTrack style_def = collapsed ? track(zero)
+        : grid_track_definition(explicit, implicit, line, axis->shape.explicit_count, uniform);
+      if (style_def.min.unit == GridUnit::Fraction) style_def.min = zero;
+      else if (style_def.min.unit < GridUnit::Auto || style_def.min.unit > GridUnit::MaxContent)
+        style_def.min = grid_auto();
+      if (style_def.max.unit < GridUnit::Auto || style_def.max.unit > GridUnit::FitPercent)
+        style_def.max = grid_auto();
+      axis->tracks[2 * i + 1].style = style_def;
+      axis->tracks[2 * i + 1].collapsed = collapsed;
+      axis->tracks[2 * i + 2].style = track(collapsed ? zero : gutter);
+      axis->has_percent |= style_def.min.unit == GridUnit::Percent || style_def.max.unit == GridUnit::Percent ||
+        style_def.max.unit == GridUnit::FitPercent;
+      axis->has_fraction |= style_def.max.unit == GridUnit::Fraction;
+      if (!collapsed) last_live = 2 * i + 1;
+    }
+    axis->tracks[0].style = track(zero);
+    for (int i = last_live + 1; i < axis->length; i++) {
+      if (i % 2 == 0) axis->tracks[i].style = track(zero);
+    }
+    if (gutter.unit == GridUnit::Percent) {
+      for (int i = 2; i < axis->length - 1; i += 2) {
+        axis->has_percent |= axis->tracks[i].style.min.unit == GridUnit::Percent;
+      }
+    }
+  }
+
+  static float grid_track_size(GridLength length, float basis) {
+    if (length.unit == GridUnit::Pixels) return flex_nonnegative(length.value);
+    if (length.unit == GridUnit::Percent) return flex_nonnegative(length.value) * basis;
+    return NAN;
+  }
+
+  static float grid_fit_limit(GridLength length, float basis) {
+    if (length.unit == GridUnit::FitPixels) return flex_nonnegative(length.value);
+    if (length.unit == GridUnit::FitPercent && !isnan(basis)) return flex_nonnegative(length.value) * basis;
+    return INFINITY;
+  }
+
+  static bool grid_reset_axis(GridSizingAxis *axis, float basis) {
+    bool fixed = true;
+    for (int i = 0; i < axis->length; i++) {
+      GridSizedTrack *track = &axis->tracks[i];
+      float minimum = grid_track_size(track->style.min, basis);
+      track->base = block_or(minimum, 0);
+      track->limit = fmaxf(track->base, block_or(grid_track_size(track->style.max, basis), INFINITY));
+      track->cap = grid_fit_limit(track->style.max, basis);
+      track->increase = 0;
+      track->planned = 0;
+      track->growable = false;
+      fixed &= !isnan(minimum) && track->base == track->limit;
+    }
+    return fixed;
+  }
+
+  static float grid_used_space(GridSizingAxis *axis) {
+    float used = 0;
+    for (int i = 0; i < axis->length; i++) { used += axis->tracks[i].base; }
+    return used;
+  }
+
+  static float grid_growth_size(GridSizedTrack *track, bool limits) {
+    return limits && track->limit != INFINITY ? track->limit : track->base;
+  }
+
+  static float grid_distribute_growth(GridSizedTrack *tracks, int length, float free, bool limits) {
+    const float tolerance = 0.01f;
+    for (int step = 0; step <= length && free > tolerance; step++) {
+      float shares = 0;
+      float nearest = INFINITY;
+      for (int i = 0; i < length; i++) {
+        GridSizedTrack *track = &tracks[i];
+        float size = grid_growth_size(track, limits);
+        if (track->share <= 0 || size + track->increase >= track->ceiling) continue;
+        shares += track->share;
+        nearest = fminf(nearest, (track->ceiling - size - track->increase) / track->share);
+      }
+      if (shares == 0) break;
+      float per_share = fminf(nearest, free / shares);
+      for (int i = 0; i < length; i++) {
+        GridSizedTrack *track = &tracks[i];
+        float add = per_share * track->share;
+        if (add > 0 && grid_growth_size(track, limits) + track->increase + add <= track->ceiling + tolerance) {
+          track->increase += add;
+          free -= add;
+        }
+      }
+    }
+    return free;
+  }
+
+  static void grid_maximise_tracks(GridSizingAxis *axis) {
+    for (int i = 0; i < axis->length; i++) {
+      GridSizedTrack *track = &axis->tracks[i];
+      if (track->limit == INFINITY) track->limit = track->base;
+      if (axis->available == -1) track->base = track->limit;
+      track->share = 1;
+      track->ceiling = fminf(track->limit, track->cap);
+    }
+    if (axis->available < 0) return;
+    grid_distribute_growth(axis->tracks, axis->length, axis->available - grid_used_space(axis), false);
+    for (int i = 0; i < axis->length; i++) { axis->tracks[i].base += axis->tracks[i].increase; }
+  }
+
+  static float grid_fraction(GridSizedTrack *tracks, int count, float available) {
+    if (available == 0) return 0;
+    float fraction = INFINITY;
+    for (int pass = 0; pass <= count; pass++) {
+      float factors = 0, used = 0;
+      for (int i = 0; i < count; i++) {
+        GridSizedTrack *track = &tracks[i];
+        float factor = flex_nonnegative(track->style.max.value);
+        if (track->style.max.unit == GridUnit::Fraction && factor * fraction >= track->base) factors += factor;
+        else used += track->base;
+      }
+      float before = fraction;
+      fraction = (available - used) / fmaxf(1, factors);
+      bool valid = true;
+      for (int i = 0; i < count; i++) {
+        GridSizedTrack *track = &tracks[i];
+        if (track->style.max.unit != GridUnit::Fraction) continue;
+        float factor = flex_nonnegative(track->style.max.value);
+        if (!(factor * fraction >= track->base || factor * before < track->base)) {
+          valid = false;
+          break;
+        }
+      }
+      if (valid) break;
+    }
+    return fraction;
+  }
+
+  static void grid_expand_track_sizes(GridSizingAxis *axis, float factor, float basis) {
+    if (axis->has_fraction && factor != 0) {
+      for (int i = 0; i < axis->length; i++) {
+        GridSizedTrack *track = &axis->tracks[i];
+        if (track->style.max.unit == GridUnit::Fraction)
+          track->base = fmaxf(track->base, flex_nonnegative(track->style.max.value) * factor);
+      }
+    }
+    if (axis->align != AlignLines::Stretch || isnan(basis)) return;
+    int flexible = 0;
+    for (int i = 1; i < axis->length; i += 2) {
+      if (axis->tracks[i].style.max.unit == GridUnit::Auto) flexible++;
+    }
+    float free = basis - grid_used_space(axis);
+    if (flexible == 0 || free <= 0) return;
+    float add = free / (float)flexible;
+    for (int i = 1; i < axis->length; i += 2) {
+      if (axis->tracks[i].style.max.unit == GridUnit::Auto) axis->tracks[i].base += add;
+    }
+  }
+
+  static void grid_align_tracks(GridSizingAxis *axis, GridAxisLayout *output, float size) {
+    size_t live = 0;
+    for (int i = 1; i < axis->length; i += 2) { live += !axis->tracks[i].collapsed; }
+    FlexSpacing spacing = flex_spacing(axis->align, size - grid_used_space(axis), live, 0, false);
+    float cursor = live == 0 ? spacing.start : 0.0f;
+    bool first = true;
+    for (int i = 0; i < axis->length; i++) {
+      GridSizedTrack *track = &axis->tracks[i];
+      if (i % 2 != 0) {
+        if (!track->collapsed) {
+          cursor += first ? spacing.start : spacing.step;
+          first = false;
+        }
+        output->tracks[i / 2] = GridTrackEdges{cursor, cursor + track->base};
+      }
+      cursor += track->base;
+    }
+    output->empty_position = live == 0 ? spacing.start : 0;
+  }
+
+  static GridRange grid_track_span(GridSizingAxis *axis, GridPlacement placement) {
+    int start = grid_line_index(placement.start, axis->shape.explicit_count) - axis->shape.start;
+    int end = grid_line_index(placement.end, axis->shape.explicit_count) - axis->shape.start;
+    return GridRange{2 * start + 1, 2 * end};
+  }
+}

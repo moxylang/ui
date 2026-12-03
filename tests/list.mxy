@@ -1,0 +1,224 @@
+#include "ui.mxy"
+using ui;
+
+ref struct Rows { int built; int inserted; float added_height; }
+
+static Element sized_row(string id, float height) {
+  Element row = div();
+  row.id = id;
+  row.style.height = px(height);
+  return row;
+}
+
+static Element? item(Window window, int index) {
+  return by_id(window.root, "row.\(index)");
+}
+
+static void scrolling_and_splicing() {
+  ListState state = list_state(50000, 30);
+  Rows rows = Rows{};
+  Window window = test_window(180, 110, (Window window) => {
+    return child(div(), measured_list(window, "list", state, 100, (int index) => {
+      rows.built++;
+      int id = index - rows.inserted;
+      return sized_row("row.\(id)", id % 2 == 0 ? 22 : 45);
+    }));
+  })!;
+  assert(rows.built < 10 && item(window, 49999) == null);
+  assert(item(window, 0)!.bounds.h == 22 && item(window, 1)!.bounds.h == 45);
+
+  rows.built = 0;
+  list_scroll_to(window, state, 10000, 6);
+  test_refresh(window);
+  assert(rows.built < 12 && item(window, 0) == null);
+  ListPosition top = list_position(state);
+  assert(top.index == 10000 && top.offset == 6);
+  Element first = item(window, 10000)!;
+  assert(first.bounds.y == -6 && intersect(first.bounds, first.clip).h == 16);
+
+  assert(test_dispatch(window, Event{
+    .kind = EventKind::Scroll, .at = Point{ .x = 10, .y = 10 }, .delta = Point{ .y = -25 },
+  }));
+  top = list_position(state);
+  assert(top.index == 10001 && top.offset == 9);
+  assert(item(window, 10001)!.bounds.y == -9);
+
+  assert(list_splice(window, state, 0, 0, 3));
+  rows.inserted = 3;
+  test_refresh(window);
+  assert(state.count == 50003 && list_position(state).index == 10004);
+  assert(item(window, 10001)!.bounds.y == -9);
+  assert(list_splice(window, state, 0, 3, 0));
+  rows.inserted = 0;
+  test_refresh(window);
+  assert(state.count == 50000 && list_position(state).index == 10001);
+  assert(item(window, 10001)!.bounds.y == -9);
+  assert(!list_splice(window, state, state.count, 1, 0));
+}
+
+static void tail_and_empty() {
+  ListState state = list_state(0, 180);
+  Rows rows = Rows{};
+  Window window = test_window(100, 80, (Window window) => {
+    return child(div(), measured_list(window, "list", state, 80, (int index) => {
+      rows.built++;
+      return sized_row("row.\(index)", 10);
+    }));
+  })!;
+  assert(rows.built == 0);
+  assert(list_splice(window, state, 0, 0, 1000));
+  test_refresh(window);
+  assert(list_position(state).index == 0);
+  rows.built = 0;
+  list_scroll_to(window, state, state.count, 0);
+  test_refresh(window);
+  assert(rows.built < 45);
+  assert(list_position(state).index == 992 && list_position(state).offset == 0);
+  assert(item(window, 992)!.bounds.y == 0 && item(window, 999)!.bounds.y == 70);
+  assert(list_splice(window, state, 0, state.count, 0));
+  test_refresh(window);
+  assert(list_position(state).index == 0 && by_id(window.root, "list")!.children.len == 0);
+}
+
+static void check_tail(Window window, ListState state) {
+  Element newest = item(window, state.count - 1)!;
+  Element list = by_id(window.root, "list")!;
+  assert(newest != null && list.scroll == list.scroll_max);
+  assert(fabsf(newest.bounds.y + newest.bounds.h - list.bounds.h) < 0.01f);
+}
+
+static void follow_tail() {
+  ListState state = list_state(15, 25);
+  Rows rows = Rows{};
+  Window window = test_window(180, 80, (Window window) => {
+    return measured_list(window, "list", state, 80, (int index) => {
+      float height = index % 2 == 0 ? 22 : 17;
+      if (index == 15) height += rows.added_height;
+      return sized_row("row.\(index)", height);
+    });
+  })!;
+  assert(!list_is_following_tail(state) && list_position(state).index == 0);
+  list_set_follow_mode(window, state, ListFollowMode::Tail);
+  test_refresh(window);
+  assert(list_is_following_tail(state) && item(window, 0) == null);
+  check_tail(window, state);
+
+  double height = list_prefix(state, state.count);
+  assert(list_splice(window, state, 15, 0, 1));
+  assert(list_prefix(state, state.count) == height + state.estimate);
+  test_refresh(window);
+  check_tail(window, state);
+  rows.added_height = 90;
+  invalidate(window);
+  test_refresh(window);
+  check_tail(window, state);
+  assert(item(window, 15)!.bounds.y < 0);
+  refresh(window, 100, 80, 0);
+  check_tail(window, state);
+
+  Event wheel = Event{ .kind = EventKind::Scroll, .at = Point{ .x = 20, .y = 20 },
+    .delta = Point{ .y = 50 } };
+  float before = window.root.scroll;
+  assert(input_pointer(window, 5, wheel));
+  assert(input_pointer(window, 5, wheel) && !list_is_following_tail(state));
+  assert(requested_scroll(window, window.root).y == before - 100);
+  test_refresh(window);
+  ListPosition earlier = list_position(state);
+  assert(list_splice(window, state, 16, 0, 1));
+  test_refresh(window);
+  ListPosition preserved = list_position(state);
+  assert(!list_is_following_tail(state) && item(window, 16) == null);
+  assert(earlier.index == preserved.index && earlier.offset == preserved.offset);
+
+  wheel.delta.y = -2000;
+  assert(test_dispatch(window, wheel) && list_is_following_tail(state));
+  check_tail(window, state);
+  ListPosition previous = list_position(state);
+  assert(list_splice(window, state, 17, 0, 3));
+  list_pause_following_tail(window, state);
+  test_refresh(window);
+  assert(!list_is_following_tail(state) && list_position(state).index == previous.index);
+  assert(list_position(state).offset == previous.offset && item(window, 19) == null);
+
+  list_scroll_to(window, state, state.count, 0);
+  test_refresh(window);
+  assert(list_is_following_tail(state));
+  check_tail(window, state);
+  list_scroll_to(window, state, 4, 3);
+  test_refresh(window);
+  assert(!list_is_following_tail(state) && list_position(state).index == 4);
+
+  list_set_follow_mode(window, state, ListFollowMode::Normal);
+  assert(test_dispatch(window, wheel) && !list_is_following_tail(state));
+  check_tail(window, state);
+}
+
+static void follow_empty() {
+  ListState state = list_state(0, 24);
+  list_set_follow_mode(null, state, ListFollowMode::Tail);
+  Window window = test_window(100, 80, (Window window) => {
+    return measured_list(window, "list", state, 80, (int index) => sized_row("row.\(index)", 15));
+  })!;
+  assert(list_is_following_tail(state) && window.root.children.len == 0);
+  assert(list_splice(window, state, 0, 0, 10));
+  test_refresh(window);
+  check_tail(window, state);
+  assert(list_splice(window, state, 0, 10, 0));
+  test_refresh(window);
+  assert(list_is_following_tail(state) && window.root.children.len == 0);
+}
+
+static void reflow_and_dependencies() {
+  App app = App{};
+  Entity entity = new_entity(app)!;
+  ListState state = list_state(400, 42);
+  Window window = test_app_window(app, 270, 120, (Window window) => {
+    return child(div(), measured_list(window, "list", state, 100, (int index) => {
+      if (index == 70) read_entity(entity);
+      Element row = wrapped_label("A sentence that wraps into several lines in a narrow channel list.",
+        14, Font::Regular, rgb(0));
+      row.id = "row.\(index)";
+      return row;
+    }));
+  })!;
+  notify_entity(entity);
+  assert(!window.dirty);
+  list_scroll_to(window, state, 70, 4);
+  test_refresh(window);
+  float wide = item(window, 70)!.bounds.h;
+  notify_entity(entity);
+  assert(window.dirty);
+  refresh(window, 95, 120, 0);
+  assert(item(window, 70)!.bounds.h > wide);
+  assert(item(window, 70)!.bounds.y == -4 && list_position(state).index == 70);
+  list_scroll_to(window, state, 130, 0);
+  test_refresh(window);
+  notify_entity(entity);
+  assert(!window.dirty);
+}
+
+static void animated_row_height() {
+  ListState state = list_state(30, 25);
+  Window window = test_window(100, 80, (Window window) => {
+    return child(div(), measured_list(window, "list", state, 80, (int index) => {
+      Element row = sized_row("row.\(index)", 25);
+      if (index != 0) return row;
+      return with_animation(row, "row-height", Animation{ .duration = 1 },
+        (Element element, float value) => { element.style.height = px(25 + 30 * value); });
+    }));
+  })!;
+  assert(window.layout_animation && item(window, 1)!.bounds.y == 25);
+  test_advance(window, 0.5);
+  assert(item(window, 0)!.bounds.h == 40 && item(window, 1)!.bounds.y == 40);
+  test_advance(window, 0.5);
+  assert(item(window, 1)!.bounds.y == 55 && !window.layout_animation);
+}
+
+void main() {
+  scrolling_and_splicing();
+  tail_and_empty();
+  follow_tail();
+  follow_empty();
+  reflow_and_dependencies();
+  animated_row_height();
+}

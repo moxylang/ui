@@ -1,0 +1,157 @@
+namespace ui {
+  ref struct MeasuredList {
+    weak Window window;
+    ListState state;
+    fn(int) -> Element render_row;
+  }
+
+  static Element list_space(float height) {
+    Element e = div();
+    e.style.height = px(height);
+    return e;
+  }
+
+  Element virtual_list(Window window, string id, int count, float row_height,
+    float viewport, fn(int) -> Element render_row) {
+    Element list = div();
+    list.id = id;
+    list.fixed_list = true;
+    list.style.overflow = Overflow::Scroll;
+    list.style.height = px(viewport);
+    if (count <= 0 || row_height <= 0 || viewport <= 0 || render_row == null) return list;
+
+    float offset = clamp(window.scrolls.get_or(id, 0.0f), 0, max(0, row_height * count - viewport));
+    int first = (int)max(0, offset / row_height - 1);
+    int last = (int)min(count, (offset + viewport) / row_height + 2);
+    child(list, list_space(first * row_height));
+    for i in first..last {
+      Element e = render_row(i);
+      if (e == null) e = div();
+      e.style.height = px(row_height);
+      child(list, e);
+    }
+    child(list, list_space((count - last) * row_height));
+    return list;
+  }
+
+  Element measured_list(Window window, string id, ListState state, float viewport,
+    fn(int) -> Element render_row) {
+    Element list = div();
+    list.id = id;
+    list.style.height = px(isfinite(viewport) ? max(0, viewport) : 0);
+    list.style.overflow = Overflow::Scroll;
+    if (window != null && id != null && state != null && render_row != null) {
+      list.list = MeasuredList{ .window = window, .state = state, .render_row = render_row };
+    }
+    return list;
+  }
+
+  static double list_scroll_offset(ListState state, ListPosition anchor, float viewport) {
+    double inside = anchor.index < state.count
+      ? fmin(anchor.offset, fmax(0, list_height(state, anchor.index) - 0.001)) : 0;
+    double maximum = fmax(0, list_prefix(state, state.count) - viewport);
+    return fmin(maximum, list_prefix(state, anchor.index) + inside);
+  }
+
+  static void measure_list_row(MeasuredList list, int index, float width, map[int, Element] *rows) {
+    if ((*rows).has(index) && (*rows)[index] != null) return;
+    Element content = list.render_row(index);
+    Element row = content != null ? child(div(), content) : list_space(list.state.estimate);
+    if (layout_animations != null) mount_animations(row, layout_animations);
+    measure(row);
+    float height = fit_height(row, width);
+    remember_height(list.state, index, isfinite(height) ? max(1, height) : list.state.estimate);
+    (*rows)[index] = row;
+  }
+
+  static bool remember_list_focus(Element? element, Element target) {
+    if (element == target) return true;
+    if (element == null) return false;
+    for item in element.children {
+      if (!remember_list_focus(item, target)) continue;
+      MeasuredList? list = element.list;
+      if (list != null) list.state.focus = ListFocus{ .id = target.id, .index = item.list_index };
+      return true;
+    }
+    return false;
+  }
+
+  static void place_list_row(Element list, Element row, int index, Bounds rect, Bounds clip,
+    string focused, ScrollPositions scrolls) {
+    Bounds visible = intersect(rect, clip);
+    row.list_index = index;
+    row.focus_only = focused != null && (visible.w <= 0 || visible.h <= 0);
+    place(row, rect, row.focus_only ? bounds(rect.x, rect.y, 0, 0) : clip, scrolls);
+    if (!row.focus_only || by_id(row, focused) != null) child(list, row);
+  }
+
+  static void place_measured_list(Element element, Bounds area, Bounds clip, ScrollPositions scrolls) {
+    MeasuredList? list = element.list;
+    if (list == null) return;
+    Window? window = list.window;
+    ListState state = list.state;
+    if (window == null || window.closed || area.h <= 0 || area.w <= 0) return;
+    double before = fmax(0, scrolls.legacy.get_or(element.id, 0.0f));
+    ListPosition anchor = state.position;
+    if (state.following_tail) anchor = ListPosition{ .index = state.count };
+    else if (state.pending) anchor = state.requested;
+    else if (before != (float)(list_prefix(state, anchor.index) + anchor.offset)) {
+      anchor = list_at(state, before);
+    }
+    state.pending = false;
+    if (state.measured_width != area.w) {
+      state.measured_width = area.w;
+      state.heights = null;
+      state.deltas = null;
+    }
+
+    map[int, Element] rows = {};
+    string focused = window.focused;
+    int retained = state.focus.id != null && state.focus.id == focused ? state.focus.index : -1;
+    if (retained >= 0 && retained < state.count) {
+      measure_list_row(list, retained, area.w, &rows);
+      if (window.closed) return;
+    } else retained = -1;
+
+    double offset = list_scroll_offset(state, anchor, area.h);
+    int first = list_index_at(state, fmax(0, offset - state.estimate));
+    int end = first;
+    while (true) {
+      end = first;
+      double y = list_prefix(state, first);
+      while (end < state.count && y < offset + area.h + state.estimate) {
+        measure_list_row(list, end, area.w, &rows);
+        if (window.closed) return;
+        y += list_height(state, end);
+        end++;
+        offset = list_scroll_offset(state, anchor, area.h);
+      }
+      // when estimates shrink at the tail, fill the newly uncovered space above the viewport
+      int earlier = list_index_at(state, fmax(0, offset - state.estimate));
+      if (earlier >= first) break;
+      first = earlier;
+    }
+
+    element.scroll_limits = Point{ .y = (float)fmax(0, list_prefix(state, state.count) - area.h) };
+    apply_scroll_position(element, Point{ .y = (float)offset });
+    window.scrolls[element.id] = element.scroll;
+    state.position = list_at(state, offset);
+    if (retained >= 0 && retained < first) {
+      float top = area.y + (float)(list_prefix(state, retained) - offset);
+      place_list_row(element, rows[retained], retained,
+        bounds(area.x, top, area.w, list_height(state, retained)), clip, focused, scrolls);
+    }
+    double y = list_prefix(state, first) - offset;
+    for index in first..end {
+      float height = list_height(state, index);
+      place_list_row(element, rows[index], index, bounds(area.x, area.y + (float)y, area.w, height),
+        clip, index == retained ? focused : null, scrolls);
+      y += height;
+    }
+    if (retained >= end) {
+      float top = area.y + (float)(list_prefix(state, retained) - offset);
+      place_list_row(element, rows[retained], retained,
+        bounds(area.x, top, area.w, list_height(state, retained)), clip, focused, scrolls);
+    }
+  }
+}

@@ -1,0 +1,321 @@
+#include "ui.mxy"
+using ui;
+
+ref struct Probe {
+  string[] trace;
+  bool prevent;
+  bool stop;
+  bool stop_capture;
+  bool prevent_up;
+  int clicks;
+  int moves;
+  int releases;
+}
+
+static Point center(Element element) {
+  return Point{ .x = element.bounds.x + element.bounds.w / 2,
+    .y = element.bounds.y + element.bounds.h / 2 };
+}
+
+static void send(Window window, EventKind kind, Point at) {
+  test_dispatch(window, Event{ .kind = kind, .at = at, .key = 1 });
+}
+
+static Element listen_down(Element element, Probe probe, PointerPhase phase, string mark) {
+  string id = element.id;
+  return on_pointer(element, EventKind::Down, phase, (Window window, PointerEvent event) => {
+    assert(event.target == "leaf" && event.current == id && event.phase == phase);
+    Element current = by_id(window.root, event.current)!;
+    assert(event.input.bounds.x == current.bounds.x && event.input.bounds.w == current.bounds.w);
+    probe.trace.push(mark);
+    if (mark == "root.capture") return PointerResponse{ .stop = probe.stop_capture };
+    if (mark == "parent.capture") return PointerResponse{ .prevent_default = probe.prevent };
+    if (mark == "leaf.bubble") {
+      assert(event.input.default_prevented == probe.prevent);
+      return PointerResponse{ .stop = probe.stop };
+    }
+    return PointerResponse{};
+  });
+}
+
+static void phases() {
+  Probe probe = Probe{ .trace = [] };
+  Window window = test_window(340, 130, (Window target) => {
+    Element leaf = button(target, "leaf", "Leaf", ControlTheme{}, () => { probe.clicks++; });
+    leaf.on_event = (Event event) => {
+      if (event.kind == EventKind::Down)
+        probe.trace.push(event.default_prevented ? "legacy.prevented" : "legacy");
+      return false;
+    };
+    Element parent = child(div(), leaf);
+    parent.id = "parent";
+    Element other = button(target, "other", "Other", ControlTheme{}, () => {});
+    Element root = children(div(), [parent, other]);
+    root.id = "root";
+    listen_down(root, probe, PointerPhase::Capture, "root.capture");
+    listen_down(parent, probe, PointerPhase::Capture, "parent.capture");
+    listen_down(leaf, probe, PointerPhase::Capture, "leaf.capture");
+    listen_down(leaf, probe, PointerPhase::Bubble, "leaf.bubble");
+    listen_down(leaf, probe, PointerPhase::Bubble, "leaf.second");
+    listen_down(parent, probe, PointerPhase::Bubble, "parent.bubble");
+    listen_down(root, probe, PointerPhase::Bubble, "root.bubble");
+    on_pointer(parent, EventKind::Move, PointerPhase::Capture, (Window window, PointerEvent event) => {
+      (void)window;
+      assert(event.target == "leaf" && event.current == "parent" && event.input.pointer_captured);
+      probe.moves++;
+      return PointerResponse{};
+    });
+    on_pointer(leaf, EventKind::Up, PointerPhase::Bubble, (Window window, PointerEvent event) => {
+      assert(event.input.pointer_captured == pressed(window, "leaf"));
+      probe.releases++;
+      return PointerResponse{ .prevent_default = probe.prevent_up };
+    });
+    return root;
+  })!;
+  Point leaf_at = center(by_id(window.root, "leaf")!);
+  Point other_at = center(by_id(window.root, "other")!);
+  focus(window, "other");
+  probe.prevent = true;
+  send(window, EventKind::Down, leaf_at);
+  assert(window.focused == "other" && window.pressed == null);
+  assert(probe.trace == ["root.capture", "parent.capture", "leaf.capture", "leaf.bubble",
+    "leaf.second", "parent.bubble", "root.bubble", "legacy.prevented"]);
+  send(window, EventKind::Up, leaf_at);
+  assert(probe.clicks == 0 && probe.releases == 1);
+
+  probe.trace.clear();
+  probe.prevent = false;
+  probe.stop = true;
+  send(window, EventKind::Down, leaf_at);
+  assert(window.focused == "leaf" && window.pressed == "leaf");
+  assert(probe.trace == ["root.capture", "parent.capture", "leaf.capture", "leaf.bubble"]);
+  send(window, EventKind::Up, leaf_at);
+  assert(probe.clicks == 1 && probe.releases == 2);
+
+  probe.stop = false;
+  send(window, EventKind::Down, leaf_at);
+  send(window, EventKind::Move, other_at);
+  send(window, EventKind::Up, other_at);
+  assert(probe.moves == 1 && probe.releases == 3 && probe.clicks == 1 && window.pressed == null);
+
+  probe.prevent_up = true;
+  send(window, EventKind::Down, leaf_at);
+  send(window, EventKind::Up, leaf_at);
+  assert(probe.releases == 4 && probe.clicks == 1 && window.pressed == null);
+
+  probe.trace.clear();
+  probe.stop_capture = true;
+  probe.prevent_up = false;
+  send(window, EventKind::Down, leaf_at);
+  send(window, EventKind::Up, leaf_at);
+  assert(probe.trace == ["root.capture"] && probe.clicks == 2 && probe.releases == 5);
+}
+
+static void control_defaults() {
+  Probe probe = Probe{};
+  Window window = test_window(160, 80, (Window window) => {
+    Element control = slider(window, "level", "Level", 0.5, ControlTheme{}, (float level) => {
+      (void)level;
+      probe.moves++;
+    });
+    on_pointer(control, EventKind::Down, PointerPhase::Capture,
+      (Window window, PointerEvent event) => {
+        (void)window;
+        assert(event.target == "level");
+        return PointerResponse{ .prevent_default = probe.prevent };
+      });
+    return child(div(), control);
+  })!;
+  Point at = center(by_id(window.root, "level")!);
+  probe.prevent = true;
+  send(window, EventKind::Down, at);
+  send(window, EventKind::Move, Point{ .x = at.x + 10, .y = at.y });
+  send(window, EventKind::Up, at);
+  assert(probe.moves == 0 && window.focused == null);
+  probe.prevent = false;
+  send(window, EventKind::Down, at);
+  send(window, EventKind::Move, Point{ .x = -30, .y = at.y });
+  send(window, EventKind::Up, at);
+  assert(probe.moves == 2 && window.focused == "level");
+}
+
+static void scrolling() {
+  Probe probe = Probe{};
+  Window window = test_window(90, 80, (Window target) => {
+    (void)target;
+    Element scroll = div();
+    scroll.id = "scroller";
+    scroll.style.overflow = Overflow::Scroll;
+    Element tall = div();
+    tall.style.height = px(200);
+    child(scroll, tall);
+    on_pointer(scroll, EventKind::Scroll, PointerPhase::Capture, (Window window, PointerEvent event) => {
+      (void)window;
+      assert(event.target == "scroller" && event.input.delta.y == -20);
+      return PointerResponse{ .stop = probe.stop, .prevent_default = probe.prevent };
+    });
+    on_pointer(scroll, EventKind::Down, PointerPhase::Capture, (Window window, PointerEvent event) => {
+      (void)window;
+      assert(event.target == "scroller");
+      return PointerResponse{ .prevent_default = probe.prevent };
+    });
+    return scroll;
+  })!;
+  Event wheel = Event{ .kind = EventKind::Scroll, .at = Point{ .x = 26, .y = 30 },
+    .delta = Point{ .y = -20 } };
+  probe.prevent = true;
+  assert(test_dispatch(window, wheel) && window.root.scroll == 0);
+  send(window, EventKind::Down, Point{ .x = 87, .y = 8 });
+  assert(!window.scrollbar_drag.held);
+  probe.prevent = false;
+  probe.stop = true;
+  assert(test_dispatch(window, wheel) && window.root.scroll == 20);
+  send(window, EventKind::Down, Point{ .x = 87, .y = 25 });
+  assert(window.scrollbar_drag.held);
+  send(window, EventKind::Up, Point{ .x = 87, .y = 25 });
+}
+
+static void deferred_route() {
+  Probe probe = Probe{ .trace = [] };
+  Window window = test_window(200, 120, (Window window) => {
+    Element host = div();
+    host.style.width = px(35);
+    host.style.height = px(28);
+    host.style.overflow = Overflow::Clip;
+    Element popup = button(window, "leaf", "Popup", ControlTheme{}, () => { probe.clicks++; });
+    AnchorOptions location = AnchorOptions{ .space = AnchorSpace::Window,
+      .position = Point{ .x = 85, .y = 45 } };
+    child(host, deferred(anchored(popup, location), 1));
+    on_pointer(host, EventKind::Down, PointerPhase::Capture, (Window window, PointerEvent event) => {
+      (void)window;
+      assert(event.target == "leaf" && !contains(event.input.bounds, event.input.at));
+      probe.trace.push("capture");
+      return PointerResponse{};
+    });
+    on_pointer(host, EventKind::Up, PointerPhase::Bubble, (Window window, PointerEvent event) => {
+      assert(event.target == "leaf" && event.input.pointer_captured);
+      probe.trace.push("close");
+      close_window(window);
+      return PointerResponse{};
+    });
+    return child(stack(), host);
+  })!;
+  Point at = center(by_id(window.root, "leaf")!);
+  send(window, EventKind::Down, at);
+  assert(window.pressed == "leaf");
+  send(window, EventKind::Up, at);
+  assert(window.closed && window.pressed == null && probe.clicks == 0);
+  assert(probe.trace == ["capture", "close"]);
+}
+
+ref struct ClickProbe { int[] counts; }
+
+static int click_sequences(App app) {
+  ClickProbe probe = ClickProbe{ .counts = [] };
+  Window window = open_window(app, WindowOptions{ .width = 250, .height = 100 }, (Window window) => {
+    (void)window;
+    Element area = div();
+    area.id = "area";
+    on_pointer(area, EventKind::Down, PointerPhase::Capture, (Window window, PointerEvent event) => {
+      (void)window;
+      probe.counts.push(event.input.click_count);
+      return PointerResponse{};
+    });
+    on_pointer(area, EventKind::Up, PointerPhase::Bubble, (Window window, PointerEvent event) => {
+      (void)window;
+      probe.counts.push(event.input.click_count);
+      return PointerResponse{};
+    });
+    return area;
+  })!;
+  Point at = Point{ .x = 21, .y = 20 };
+  for i in 0..3 {
+    (void)i;
+    assert(test_click_at(window, at, 1, 0));
+    test_advance(window, 0.1);
+  }
+  assert(!test_click_at(window, Point{ .x = -1, .y = 20 }, 1, 0));
+  after(0.6, () => {
+    send(window, EventKind::Down, at);
+    send(window, EventKind::Up, at);
+  });
+  assert(test_advance_app(app, 0.6));
+  at.x += 8;
+  send(window, EventKind::Down, at);
+  send(window, EventKind::Up, at);
+  test_dispatch(window, Event{ .kind = EventKind::Down, .at = at, .key = 2, .click_count = 4 });
+  test_dispatch(window, Event{ .kind = EventKind::Up, .at = at, .key = 2 });
+  send(window, EventKind::Down, at);
+  send(window, EventKind::Up, at);
+  assert(probe.counts == [1, 1, 2, 2, 3, 3, 1, 1, 1, 1, 4, 4, 1, 1]);
+  close_window(window);
+  assert(!test_click_at(window, at, 1, 0));
+  return 0;
+}
+
+static int cursor_styles(App app) {
+  TextInput editor = text_input("");
+  Probe probe = Probe{};
+  Window window = open_window(app, WindowOptions{.width = 260, .height = 160}, (Window live) => {
+    Element inherited = label("Inherited", 12, Font::Regular, rgb(0));
+    inherited.id = "inherited";
+    Element arrow = label("Override", 12, Font::Regular, rgb(0));
+    arrow.id = "arrow";
+    arrow.cursor = Cursor::Arrow;
+    Element named = text_field(live, "editor", editor, "Type", ControlTheme{});
+    Element root = children(div(), [inherited, arrow, named]);
+    root.cursor = probe.clicks == 0 ? Cursor::OpenHand : Cursor::ClosedHand;
+    return root;
+  })!;
+  test_refresh(window);
+  Point at = center(by_id(window.root, "inherited")!);
+  test_dispatch(window, Event{.kind = EventKind::Move, .at = at});
+  assert(window_cursor(window) == Cursor::OpenHand);
+  at = center(by_id(window.root, "arrow")!);
+  test_dispatch(window, Event{.kind = EventKind::Move, .at = at});
+  assert(window_cursor(window) == Cursor::Arrow);
+  at = center(by_id(window.root, "inherited")!);
+  test_dispatch(window, Event{.kind = EventKind::Move, .at = at});
+  probe.clicks++;
+  invalidate(window);
+  test_refresh(window);
+  assert(window_cursor(window) == Cursor::ClosedHand);
+
+  focus(window, "editor");
+  test_dispatch(window, Event{.kind = EventKind::Text, .text = "m"});
+  assert(editor.value == "m" && !is_cursor_visible(window));
+  test_dispatch(window, Event{.kind = EventKind::Move, .at = at});
+  assert(!is_cursor_visible(window));
+  at.x++;
+  test_dispatch(window, Event{.kind = EventKind::Move, .at = at});
+  assert(is_cursor_visible(window));
+
+  bind(window, KeyF5, 0, () => { probe.clicks++; });
+  test_dispatch(window, Event{.kind = EventKind::Key, .key = KeyF5});
+  assert(probe.clicks == 2 && !is_cursor_visible(window));
+  set_cursor_hide_mode(app, CursorHideMode::Never);
+  assert(is_cursor_visible(window));
+  test_dispatch(window, Event{.kind = EventKind::Text, .text = "x"});
+  assert(editor.value == "mx" && is_cursor_visible(window));
+  assert(hide_cursor_until_mouse_moves(window) && !is_cursor_visible(window));
+  test_dispatch(window, Event{.kind = EventKind::Leave, .at = at});
+  assert(is_cursor_visible(window) && window_cursor(window) == Cursor::Arrow);
+  test_dispatch(window, Event{.kind = EventKind::Move, .at = at});
+  set_cursor_hide_mode(app, CursorHideMode::OnTyping);
+  test_dispatch(window, Event{.kind = EventKind::Key, .key = KeyF5});
+  assert(probe.clicks == 3 && is_cursor_visible(window));
+  test_dispatch(window, Event{.kind = EventKind::Text, .text = "y"});
+  assert(editor.value == "mxy" && !is_cursor_visible(window));
+  assert(test_set_window_active(window, false));
+  assert(is_cursor_visible(window));
+  return 0;
+}
+
+void main() {
+  phases();
+  control_defaults();
+  scrolling();
+  deferred_route();
+  assert(run_headless(click_sequences) == 0);
+  assert(run_headless(cursor_styles) == 0);
+}

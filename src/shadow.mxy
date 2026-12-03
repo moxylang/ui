@@ -1,0 +1,103 @@
+#include <math.h>
+
+namespace ui {
+  enum ShadowMode { Drop, Inset, Legacy }
+
+  // matches MxBoxShadow and NativeBoxShadow in the platform renderers
+  struct NativeBoxShadow {
+    Bounds area;
+    Bounds shape;
+    Bounds mask;
+    FillVector color;
+    Corners shape_radii;
+    Corners mask_radii;
+    FillVector blur_geometry;
+    FillVector blur_radii;
+    FillVector blur_powers;
+    FillVector blur_weights;
+    float blur;
+    int mode;
+  }
+
+  static Bounds expand_shadow_bounds(Bounds rect, float spread) {
+    return bounds(rect.x - spread, rect.y - spread, rect.w + 2 * spread, rect.h + 2 * spread);
+  }
+
+  static void prepare_shadow_blur(NativeBoxShadow *shadow) {
+    // Raph Levien's Gaussian approximation for blurred rounded rectangles.
+    // https://raphlinus.github.io/graphics/2020/04/21/blurred-rounded-rects.html
+    float sigma = max(shadow->blur * 1.41421356237f, 0.000001f);
+    float inverse = 1 / sigma;
+    Bounds shape = shadow->shape;
+    float short_edge = min(shape.w, shape.h);
+    float u = shape.w * 0.5f * inverse, v = shape.h * 0.5f * inverse;
+    float adjust = 1.25f * sigma * (expf(-u * u) - expf(-v * v));
+    float width = max(0, shape.w + min(adjust, 0));
+    float height = max(0, shape.h - max(adjust, 0));
+    shadow->blur_geometry = FillVector{ .x = width * 0.5f, .y = height * 0.5f,
+      .z = inverse, .w = short_edge };
+    Corners radii = shadow->shape_radii;
+    float corners[4] = {radii.top_left, radii.top_right, radii.bottom_right, radii.bottom_left};
+    float rounded[4], power[4], weight[4];
+    for (int i = 0; i < 4; i++) {
+      float radius = corners[i];
+      rounded[i] = min(hypotf(radius, 2 * sigma), short_edge * 0.5f);
+      float reference = min(hypotf(radius, 1.15f * sigma), short_edge * 0.5f);
+      power[i] = reference > 0 ? 2 * (rounded[i] / reference) : 2;
+      weight[i] = 0.5f * erff(0.5f * inverse * (max(width, height) - radius * 0.5f));
+    }
+    shadow->blur_radii = FillVector{rounded[0], rounded[1], rounded[2], rounded[3]};
+    shadow->blur_powers = FillVector{power[0], power[1], power[2], power[3]};
+    shadow->blur_weights = FillVector{weight[0], weight[1], weight[2], weight[3]};
+  }
+
+  static void paint_box_shadow(Canvas canvas, Bounds rect, Corners radii, BoxShadow style, ShadowMode mode) {
+    if (!canvas.native || canvas.opacity <= 0 || !(style.color & 255) ||
+        rect.w <= 0 || rect.h <= 0 || canvas.clip.w <= 0 || canvas.clip.h <= 0) return;
+    float blur = isfinite(style.blur_radius) ? max(0, style.blur_radius) : 0;
+    if (mode == ShadowMode::Legacy && blur <= 0) return;
+    float spread = isfinite(style.spread_radius) ? style.spread_radius : 0;
+    bool inset_shadow = mode == ShadowMode::Inset;
+    radii = clamped_radii(radii, rect);
+    Bounds shape = rect;
+    if (isfinite(style.offset.x)) shape.x += style.offset.x;
+    if (isfinite(style.offset.y)) shape.y += style.offset.y;
+    shape = expand_shadow_bounds(shape, inset_shadow ? -spread : spread);
+    if (!isfinite(shape.x) || !isfinite(shape.y) || !isfinite(shape.w) || !isfinite(shape.h)) return;
+    bool has_shape = shape.w > 0 && shape.h > 0;
+    if (!inset_shadow && !has_shape) return;
+
+    Bounds extent = inset_shadow ? expand_shadow_bounds(rect, 1)
+      : expand_shadow_bounds(shape, mode == ShadowMode::Legacy ? blur : max(1, 3 * blur));
+    Bounds area = intersect(extent, canvas.clip);
+    if (area.w <= 0 || area.h <= 0 || !isfinite(area.x) || !isfinite(area.y) ||
+        !isfinite(area.w) || !isfinite(area.h)) return;
+    Corners shape_radii = radii;
+    if (inset_shadow) {
+      shape_radii = Corners{radii.top_left - spread, radii.top_right - spread,
+        radii.bottom_right - spread, radii.bottom_left - spread};
+    }
+    NativeBoxShadow shadow = { .area = area, .shape = shape, .mask = rect,
+      .color = shape_color(style.color, canvas.opacity), .mask_radii = radii,
+      .shape_radii = clamped_radii(shape_radii, shape), .blur = blur, .mode = (int)mode };
+    if (has_shape && blur > 0 && mode != ShadowMode::Legacy) prepare_shadow_blur(&shadow);
+    mxp_box_shadow(canvas.native, &shadow);
+  }
+
+  static bool has_inset_shadow(BoxShadow[] shadows) {
+    for shadow in shadows { if (shadow.inset && (shadow.color & 255)) return true; }
+    return false;
+  }
+
+  void paint_drop_shadows(Canvas canvas, Bounds rect, Corners radii, BoxShadow[] shadows) {
+    for shadow in shadows {
+      if (!shadow.inset) paint_box_shadow(canvas, rect, radii, shadow, ShadowMode::Drop);
+    }
+  }
+
+  void paint_inset_shadows(Canvas canvas, Bounds rect, Corners radii, BoxShadow[] shadows) {
+    for shadow in shadows {
+      if (shadow.inset) paint_box_shadow(canvas, rect, radii, shadow, ShadowMode::Inset);
+    }
+  }
+}

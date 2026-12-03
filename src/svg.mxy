@@ -1,0 +1,95 @@
+#include <math.h>
+
+namespace ui {
+  struct SvgTransform {
+    bool enabled;
+    Point x_axis;
+    Point y_axis;
+    Point translation;
+  }
+
+  struct SvgStyle {
+    ImageFit fit;
+    float radius;
+    bool tinted;
+    uint32_t tint;
+    SvgTransform transform;
+    Corners corner_radii;
+    bool grayscale;
+  }
+
+  struct NativeSvgPaint {
+    NativeSurfacePaint image;
+    int tinted;
+    uint32_t tint;
+    const float *transform;
+  }
+
+  SvgTransform svg_transform(float radians, float scale_x, float scale_y, Point translation) {
+    float x = cosf(radians);
+    float y = sinf(radians);
+    return SvgTransform{
+      .enabled = true,
+      .x_axis = Point{ .x = x * scale_x, .y = y * scale_x },
+      .y_axis = Point{ .x = -y * scale_y, .y = x * scale_y },
+      .translation = translation,
+    };
+  }
+
+  static ImageState paint_svg_source(Canvas frame, string source, bool inline_data, Bounds rect,
+    SvgStyle style) {
+    SvgTransform tr = style.transform;
+    float transform[6] = {tr.x_axis.x, tr.x_axis.y, tr.y_axis.x, tr.y_axis.y,
+      tr.translation.x, tr.translation.y};
+    NativeSvgPaint paint = NativeSvgPaint{
+      .image = image_paint(frame, rect, ImageStyle{ .fit = style.fit, .radius = style.radius,
+        .corner_radii = style.corner_radii, .grayscale = style.grayscale }),
+      .tinted = style.tinted, .tint = style.tint, .transform = tr.enabled ? transform : null,
+    };
+    ImagePass *pass = frame.images;
+    uint64_t ticket = 0;
+    uint64_t *pending = pass != null && pass->decode_in_background ? &ticket : null;
+    ImageState state = (ImageState)mxp_svg_state(frame.native, source, inline_data, &paint, pending);
+    if (pending != null && (state == ImageState::Loading || state == ImageState::Resizing))
+      pass->vectors[ticket] = true;
+    return state;
+  }
+
+  ImageState paint_svg_state(Canvas frame, string path, Bounds rect, SvgStyle style) {
+    return paint_svg_source(frame, path, false, rect, style);
+  }
+
+  ImageState paint_svg_data_state(Canvas frame, string markup, Bounds rect, SvgStyle style) {
+    return paint_svg_source(frame, markup, true, rect, style);
+  }
+
+  bool paint_svg(Canvas frame, string path, Bounds rect, SvgStyle style) {
+    return image_painted(paint_svg_state(frame, path, rect, style));
+  }
+
+  bool paint_svg_data(Canvas frame, string markup, Bounds rect, SvgStyle style) {
+    return image_painted(paint_svg_data_state(frame, markup, rect, style));
+  }
+
+  static Element svg_element(string source, bool inline_data, string description, float height, SvgStyle style) {
+    Element element = canvas((Canvas frame) => {
+      paint_svg_source(frame, source, inline_data, frame.bounds, style);
+    });
+    element.style.height = px(height);
+    if (description != null && !description.is_empty()) {
+      element.access = Accessibility{ .role = Role::Image, .label = description };
+    }
+    return element;
+  }
+
+  Element svg(string path, string description, float height, SvgStyle style) {
+    return svg_element(path, false, description, height, style);
+  }
+
+  Element svg_data(string markup, string description, float height, SvgStyle style) {
+    return svg_element(markup, true, description, height, style);
+  }
+}
+
+extern int mxp_svg_state(void *frame, const char *source, int inline_data, const ui::NativeSvgPaint *paint,
+  uint64_t *ticket);

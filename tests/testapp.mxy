@@ -1,0 +1,363 @@
+#include "ui.mxy"
+using ui;
+
+ref struct TestRecord {
+  string[] events;
+  int[] closed;
+  Window? window;
+  BackgroundTask? pending;
+  int visible_changes;
+  bool render_timer;
+}
+
+static Window? open_probe(App app) {
+  return open_window(app, WindowOptions{ .width = 120, .height = 100, .min_width = 80 },
+    (Window target) => {
+      (void)target;
+      return div();
+    });
+}
+
+static void forbidden() { assert(false); }
+
+static int exercise_client_titlebar(App app) {
+  assert(supports_client_titlebar(app));
+  Window window = open_window(app, WindowOptions{ .title = "Moxy title bar", .width = 320,
+    .height = 190, .client_titlebar = true, .initially_hidden = true }, (Window window) => {
+    Element content = div();
+    content.id = "content";
+    return content;
+  })!;
+  assert(window != null && window_has_client_titlebar(window) && window.root == null);
+  assert(window_geometry(window).content.h == 190 && window_geometry(window).frame.h == 228);
+  assert(test_resize(window, 360, 210));
+  show_window(window);
+  assert(test_advance_app(app, 0));
+  assert(window_geometry(window).content.h == 210 && window_geometry(window).frame.h == 248);
+  assert(by_id(window.root, "content")!.bounds.y == 38);
+  assert(by_id(window.root, "window.title")!.text == "Moxy title bar");
+  assert(set_window_title(window, "Renamed"));
+  assert(test_advance_app(app, 0) && by_id(window.root, "window.title")!.text == "Renamed");
+  assert(test_click(window, "window.minimize") && window_visibility(window) == WindowVisibility::WindowHidden);
+  show_window(window);
+  assert(test_advance_app(app, 0));
+  assert(test_click(window, "window.close") && window.closed && !window_has_client_titlebar(window));
+  return 0;
+}
+
+static int exercise_unfocused_start(App app) {
+  assert(supports_unfocused_windows(app) && !supports_unfocused_windows(null));
+  Window owner = open_probe(app)!;
+  Window sample = open_window(app, WindowOptions{ .initially_unfocused = true },
+    (Window window) => label("Preview", 12, Font::Regular, rgb(0)))!;
+  assert(sample != null && window_visibility(sample) == WindowVisibility::WindowVisible && sample.root.text == "Preview");
+  assert(active_window(app) == owner && !window_is_active(sample));
+  assert(app_windows(app) == [owner, sample]);
+  assert(window_stack(app).unwrap() == [sample, owner]);
+  assert(test_set_window_active(owner, true));
+  assert(window_stack(app).unwrap() == [owner, sample] && active_window(app) == owner);
+  assert(test_advance_app(app, 0) && active_window(app) == owner);
+  show_window(sample);
+  assert(window_is_active(sample) && active_window(app) == sample && !window_is_active(owner));
+  assert(window_stack(app).unwrap() == [sample, owner]);
+  Window[] snapshot = app_windows(app);
+  close_window(sample);
+  assert(active_window(app) == owner);
+  assert(snapshot == [owner, sample] && app_windows(app) == [owner]);
+  snapshot = app_windows(app);
+  snapshot.pop();
+  assert(!snapshot.len && app_windows(app) == [owner]);
+
+  Window hidden = open_window(app, WindowOptions{ .initially_unfocused = true, .initially_hidden = true },
+    (Window window) => div())!;
+  assert(hidden != null && window_visibility(hidden) == WindowVisibility::WindowHidden && active_window(app) == owner);
+  assert(app_windows(app) == [owner, hidden] && window_stack(app).unwrap() == [owner]);
+  show_window(hidden);
+  assert(window_visibility(hidden) == WindowVisibility::WindowVisible && active_window(app) == hidden);
+  assert(window_stack(app).unwrap() == [hidden, owner]);
+  assert(test_set_window_active(hidden, false) && active_window(app) == null);
+  assert(window_stack(app).unwrap() == [hidden, owner] && !active_display(app).id);
+  assert(minimize_window(hidden) && window_stack(app).unwrap() == [owner]);
+  close_window(hidden);
+  close_window(owner);
+  assert(!app_windows(app).len && !window_stack(app).unwrap().len);
+  assert(window_stack(null).is_err());
+  return 0;
+}
+
+ref struct PresentationTrace {
+  int views;
+  int frames;
+  int shown;
+  int titles;
+}
+
+static int exercise_hidden_start(App app) {
+  Window owner = open_probe(app)!;
+  PresentationTrace trace = PresentationTrace{};
+  Window hidden = open_window(app, WindowOptions{ .width = 320, .height = 200,
+    .min_width = 340, .min_height = 210, .initially_hidden = true, .fixed_size = true,
+    .background = TransparentBackground }, (Window window) => {
+    trace.views++;
+    return div();
+  })!;
+  assert(hidden != null && hidden.root == null && active_window(app) == owner);
+  assert(window_visibility(hidden) == WindowVisibility::WindowHidden && window_has_fixed_size(hidden));
+  assert(supports_transparent_windows(app) && supports_window_background(hidden, TransparentBackground));
+  assert(window_background(hidden) == TransparentBackground);
+  assert(supports_blurred_windows(app) && supports_window_background(hidden, BlurredBackground));
+  assert(set_window_background(hidden, BlurredBackground) && window_background(hidden) == BlurredBackground);
+  assert(set_window_background(hidden, OpaqueBackground) && window_background(hidden) == OpaqueBackground);
+  assert(set_window_background(hidden, TransparentBackground));
+  assert(window_geometry(hidden).content.w == 340 && window_geometry(hidden).content.h == 210);
+  assert(!supports_window_minimize(hidden) && !minimize_window(hidden));
+  observe(window_visibility_changes(hidden)!, () => { trace.shown++; });
+  observe(window_title_changes(hidden), () => { trace.titles++; });
+  assert(window_title(hidden) == "Moxy UI");
+  assert(!set_window_title(hidden, null) && !set_window_title(hidden, string((char)255)));
+  assert(!set_window_title(hidden, "broken" + string((char)0) + " title"));
+  assert(set_window_title(hidden, "") && window_title(hidden) == "" && trace.titles == 1);
+  assert(set_window_title(hidden, "Routing · 東京") && trace.titles == 2);
+  assert(set_window_title(hidden, "Routing · 東京") && trace.titles == 2);
+  on_next_frame(hidden, (Window window, double time) => { trace.frames++; });
+  assert(resize_window(hidden, Size{ .w = 420, .h = 240 }));
+  assert(window_geometry(hidden).content.w == 420 && !test_set_window_active(hidden, true));
+  assert(!test_dispatch(hidden, Event{ .kind = EventKind::Key, .key = KeyReturn }));
+  assert(test_advance_app(app, 1));
+  assert(trace.views == 0 && trace.frames == 0 && trace.shown == 0);
+  show_window(hidden);
+  assert(window_visibility(hidden) == WindowVisibility::WindowVisible && active_window(app) == hidden);
+  assert(test_advance_app(app, 0));
+  assert(hidden.root != null && trace.views == 1 && trace.frames == 1 && trace.shown == 1);
+  assert(window_title(hidden) == "Routing · 東京" && trace.titles == 2);
+  show_window(hidden);
+  assert(test_advance_app(app, 0) && trace.shown == 1 && trace.frames == 1);
+
+  on_next_frame(hidden, (Window window, double time) => { trace.frames++; });
+  assert(supports_window_minimize(hidden) && minimize_window(hidden));
+  assert(window_visibility(hidden) == WindowVisibility::WindowHidden && active_window(app) == owner);
+  assert(test_advance_app(app, 1) && trace.shown == 2 && trace.frames == 1);
+  show_window(hidden);
+  assert(test_advance_app(app, 0) && trace.shown == 3 && trace.frames == 2);
+  assert(window_title(hidden) == "Routing · 東京" && active_window(app) == hidden);
+  assert(resize_window(hidden, Size{ .w = 200, .h = 160 }) && window_has_fixed_size(hidden));
+  assert(window_geometry(hidden).content.w == 340 && window_geometry(hidden).content.h == 210);
+
+  Window discarded = open_window(app, WindowOptions{ .initially_hidden = true }, (Window window) => {
+    forbidden();
+    return div();
+  })!;
+  assert(discarded != null);
+  close_window(discarded);
+  assert(discarded.closed && active_window(app) == hidden);
+  assert(!minimize_window(discarded) && !supports_window_minimize(discarded));
+  assert(window_title(discarded) == null && window_title_changes(discarded) == null);
+  assert(!set_window_background(discarded, TransparentBackground));
+  assert(!set_window_title(discarded, "Closed"));
+  return 0;
+}
+
+ref struct ActivationTrace {
+  int[] app;
+  bool[] main;
+  bool[] secondary;
+}
+
+static int exercise_activation(App app) {
+  set_quit_mode(app, QuitMode::Explicit);
+  ActivationTrace trace = ActivationTrace{};
+  observe(active_window_changes(app), () => { trace.app.push(window_id(active_window(app))); });
+  assert(active_window(app) == null);
+  Window main = open_probe(app)!;
+  assert(active_window(app) == main && window_is_active(main));
+  observe(window_activation_changes(main), () => { trace.main.push(window_is_active(main)); });
+  Window secondary = open_probe(app)!;
+  observe(window_activation_changes(secondary), () => {
+    trace.secondary.push(window_is_active(secondary));
+  });
+  assert(active_window(app) == secondary && !window_is_active(main));
+  assert(test_set_window_active(main, false) && active_window(app) == secondary);
+  assert(trace.app.len == 0 && trace.main.len == 0);
+  assert(test_advance_app(app, 0));
+  assert(trace.app == [window_id(secondary)] && trace.main == [false]);
+  assert(trace.secondary.len == 0);
+
+  assert(test_set_window_active(secondary, false));
+  assert(test_set_window_active(secondary, true));
+  assert(test_advance_app(app, 0) && trace.app.len == 1 && trace.secondary.len == 0);
+  assert(test_set_window_active(secondary, false) && active_window(app) == null);
+  assert(test_advance_app(app, 0));
+  assert(trace.app == [window_id(secondary), 0] && trace.secondary == [false]);
+
+  show_window(main);
+  assert(test_advance_app(app, 0) && trace.main == [false, true]);
+  assert(test_set_visible(main, false) && !test_set_window_active(main, true));
+  assert(active_window(app) == secondary && test_advance_app(app, 0));
+  assert(trace.secondary == [false, true]);
+  show_window(main);
+  assert(test_advance_app(app, 0));
+  close_window(main);
+  assert(!test_set_window_active(main, true) && active_window(app) == secondary);
+  assert(test_advance_app(app, 0) && trace.secondary.last());
+  close_window(secondary);
+  assert(active_window(app) == null && test_advance_app(app, 0) && trace.app.last() == 0);
+  return 0;
+}
+
+static int simulate(App app, TestRecord record) {
+  assert(run_headless(null) == 1);
+  assert(run_headless((App nested) => { (void)nested; return 2; }) == 1);
+  assert(!native_app_menus() && !native_dock_menus() && !system_drag_supported());
+  assert(can_select_mixed_files_and_dirs());
+  assert(!open_url("https://example.com") && !supports_window_placement());
+  set_quit_mode(app, QuitMode::Explicit);
+  assert(test_time(app) == 0 && !test_advance_app(app, -1));
+  assert(test_advance_app(app, 0));
+
+  Window main = open_window(app, WindowOptions{ .width = 120, .height = 100, .min_width = 80 },
+    (Window target) => {
+      (void)target;
+      if (record.render_timer) {
+        record.render_timer = false;
+        after(0, () => {
+          assert(test_time(app) == 0.75);
+          record.events.push("view timer");
+        });
+      }
+      return div();
+    })!;
+  Window secondary = open_probe(app)!;
+  assert(main != null && secondary != null && main.root != null && secondary.root != null);
+  assert(app.windows.len == 2 && main.token == 0 && secondary.token == 0);
+  assert(window_id(main) != 0 && window_id(main) != window_id(secondary));
+  assert(secondary.active && !main.active);
+  assert(test_resize(main, 15, 50) && main.viewport.w == 80 && main.viewport.h == 50);
+  show_window(main);
+  assert(main.active && !secondary.active);
+  assert(on_window_closed(app, (App owner, int id) => {
+    assert(owner == app);
+    record.closed.push(id);
+  }) != null);
+  observe(window_visibility_changes(secondary), () => { record.visible_changes++; });
+  assert(test_set_visible(secondary, false));
+  assert(window_visibility(secondary) == WindowVisibility::WindowHidden);
+  assert(record.visible_changes == 0 && test_advance_app(app, 0));
+  assert(record.visible_changes == 1);
+  show_window(secondary);
+  assert(secondary.active && !main.active && test_advance_app(app, 0));
+  assert(record.visible_changes == 2);
+
+  clipboard_write("東京");
+  assert(clipboard_read() == "東京");
+  int cancelled = after(0.125, forbidden);
+  assert(cancelled != 0);
+  cancel_task(cancelled);
+  after(0, () => {
+    assert(test_time(app) == 0 && !test_advance_app(app, 0));
+    record.events.push("zero");
+  });
+  BackgroundTask discarded = spawn_background(app, () => { forbidden(); return null; })!;
+  assert(discarded != null && cancel_background(discarded));
+  BackgroundTask worker = spawn_background_for(secondary, () => {
+    string computed = "worker";
+    return (Window live) => {
+      assert(live == secondary && test_time(app) == 0);
+      record.events.push(computed);
+    };
+  })!;
+  assert(worker != null && background_status(worker) == BackgroundStatus::BackgroundPending);
+  after(0.5, () => {
+    assert(test_time(app) == 0.5);
+    record.events.push("half");
+  });
+  after(0.25, () => {
+    assert(test_time(app) == 0.25);
+    record.events.push("first quarter");
+    after(0, () => { record.events.push("nested"); });
+  });
+  after(0.25, () => { record.events.push("second quarter"); });
+  on_next_frame(main, (Window target, double time) => {
+    assert(target == main && time == 0.75);
+    record.events.push("main frame");
+    record.render_timer = true;
+    invalidate(target);
+    on_next_frame(secondary, (Window next, double later) => {
+      assert(next == secondary && later == 1);
+      record.events.push("next frame");
+    });
+  });
+  on_next_frame(secondary, (Window target, double time) => {
+    assert(target == secondary && time == 0.75);
+    record.events.push("secondary frame");
+    after(0, () => { record.events.push("frame timer"); });
+  });
+  assert(test_advance_app(app, 0.75));
+  assert(background_status(worker) == BackgroundStatus::BackgroundCompleted);
+  assert(record.events.join("/") ==
+    "zero/worker/first quarter/second quarter/nested/half/main frame/secondary frame/frame timer/view timer");
+  assert(main.time == 0.75 && secondary.time == 0.75);
+  assert(test_advance_app(app, 0.25) && record.events.last() == "next frame");
+
+  BackgroundTask scoped = spawn_background_for(secondary, () => { forbidden(); return null; })!;
+  assert(scoped != null);
+  on_window_should_close(secondary, (Window target) => { (void)target; return false; });
+  assert(!request_window_close(secondary) && background_status(scoped) == BackgroundStatus::BackgroundPending);
+  close_window(secondary);
+  assert(background_status(scoped) == BackgroundStatus::BackgroundCancelled);
+  assert(main.active && app.windows.len == 1 && record.closed.len == 1);
+  assert(record.closed[0] == window_id(secondary) && !app.quit_requested);
+  record.window = main;
+  record.pending = spawn_background(app, () => { forbidden(); return null; })!;
+  assert(record.pending != null);
+  after(0, forbidden);
+  return 7;
+}
+
+static void repeat_timer() { after(0, repeat_timer); }
+
+static int exercise_color_spaces(App app) {
+  assert(supports_window_color_space(app, WindowColorSpace::SRGB));
+  Window owner = open_probe(app)!;
+  assert(owner != null && window_color_space(owner) == WindowColorSpace::SRGB);
+  Window? sample = open_window(app, WindowOptions{
+    .initially_hidden = true, .color_space = WindowColorSpace::DisplayP3,
+  }, (Window target) => div());
+  if (supports_window_color_space(app, WindowColorSpace::DisplayP3)) {
+    assert(sample != null && window_color_space(sample) == WindowColorSpace::DisplayP3);
+    show_window(sample);
+    assert(test_advance_app(app, 0) && active_window(app) == sample);
+  } else assert(sample == null && active_window(app) == owner);
+  return 0;
+}
+
+int main() {
+  assert(run_headless(exercise_color_spaces) == 0);
+  assert(run_headless(exercise_client_titlebar) == 0);
+  assert(run_headless(exercise_unfocused_start) == 0);
+  assert(run_headless(exercise_hidden_start) == 0);
+  assert(run_headless(exercise_activation) == 0);
+  TestRecord record = TestRecord{};
+  assert(run_headless((App app) => simulate(app, record)) == 7);
+  assert(record.closed.len == 2 && record.window!.closed);
+  assert(background_status(record.pending) == BackgroundStatus::BackgroundCancelled);
+  assert(run_headless((App app) => {
+    assert(test_time(app) == 0 && clipboard_read() == null);
+    Window window = open_probe(app)!;
+    assert(window != null);
+    close_window(window);
+    assert(app.quit_requested && !test_advance_app(app, 0) && open_probe(app) == null);
+    return 0;
+  }) == 0);
+  assert(run_headless((App app) => {
+    after(0.5, () => quit());
+    after(0.5, forbidden);
+    assert(test_advance_app(app, 3) && test_time(app) == 0.5);
+    return 0;
+  }) == 0);
+  assert(run_headless((App app) => {
+    after(0, repeat_timer);
+    assert(!test_advance_app(app, 0));
+    return 0;
+  }) == 0);
+  return 0;
+}

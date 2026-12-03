@@ -1,0 +1,139 @@
+#include "std/io.mxy"
+
+namespace ui {
+  static Result<Action> keymap_action(App app, ActionValue value) {
+    match value {
+      ActionValue::Empty => return Ok(Action{}),
+      ActionValue::Text(name) => return build_action(app, name, null),
+      ActionValue::Array(items) => {
+        if (items.len == 2) {
+          string name;
+          match items[0] {
+            ActionValue::Text(label) => name = label,
+            _ => {},
+          }
+          if (name != null) {
+            match items[1] {
+              ActionValue::Object(arguments) => return build_action(app, name, arguments),
+              _ => {},
+            }
+          }
+        }
+      },
+      _ => {},
+    }
+    return Err("Expected an action name, [name, arguments], or null");
+  }
+
+  static Result<void> keymap_mask(App app, KeyBinding[] *bindings, KeyBinding key,
+    ActionValue value) {
+    match value {
+      ActionValue::Text(name) => {
+        if (!app.actions.has(name)) return Err("Unknown action '\(name)'");
+        key.disabled_action = name;
+        (*bindings).push(key);
+        return Ok();
+      },
+      _ => return Err("Expected an action name in 'unbind'"),
+    }
+  }
+
+  static Result<void> keymap_bindings(App app, KeyBinding[] *bindings, KeyPredicate? context,
+    ActionValue value, bool unbind, bool use_equivalents) {
+    map[string, ActionValue] entries;
+    match value {
+      ActionValue::Object(items) => entries = items,
+      _ => return Err(unbind ? "Expected an 'unbind' object" : "Expected a 'bindings' object"),
+    }
+    for stroke, target in entries {
+      Result<Keystroke[]> sequence = parse_keystrokes(stroke);
+      if (sequence.is_err()) return Err(sequence.error());
+      Keystroke[] authored = sequence.unwrap();
+      if (use_equivalents) {
+        for i, key in authored {
+          key.use_key_equivalents = true;
+          authored[i] = key;
+        }
+      }
+      KeyBinding key = KeyBinding{ .sequence = authored, .context = context,
+        .resolved = resolve_key_sequence(app, authored) };
+      if (unbind) {
+        Result<void> masked = keymap_mask(app, bindings, key, target);
+        if (masked.is_err()) return Err("'\(stroke)': \(masked.error())");
+      } else {
+        Result<Action> command = keymap_action(app, target);
+        if (command.is_err()) return Err("'\(stroke)': \(command.error())");
+        key.command = command.unwrap();
+        (*bindings).push(key);
+      }
+    }
+    return Ok();
+  }
+
+  static Result<void> keymap_section(App app, KeyBinding[] *bindings, ActionValue section) {
+    map[string, ActionValue] fields;
+    match section {
+      ActionValue::Object(values) => fields = values,
+      _ => return Err("Expected an object"),
+    }
+    for name in fields {
+      if (name != "context" && name != "bindings" && name != "unbind" &&
+          name != "use_key_equivalents")
+        return Err("Unknown field '\(name)'");
+    }
+    string context;
+    match fields.get_or("context", ActionValue::Empty) {
+      ActionValue::Text(predicate) => context = predicate,
+      ActionValue::Empty => {},
+      _ => return Err("Expected a context string"),
+    }
+    Result<KeyPredicate?> predicate = key_predicate(context);
+    if (predicate.is_err()) return Err(predicate.error());
+    KeyPredicate? parsed = predicate.unwrap();
+    bool use_equivalents = false;
+    if (fields.has("use_key_equivalents")) {
+      match fields["use_key_equivalents"] {
+        ActionValue::Flag(value) => use_equivalents = value,
+        _ => return Err("Expected a boolean 'use_key_equivalents'"),
+      }
+    }
+    if (fields.has("unbind")) {
+      Result<void> masked = keymap_bindings(app, bindings, parsed, fields["unbind"], true, use_equivalents);
+      if (masked.is_err()) return masked;
+    }
+    if (fields.has("bindings"))
+      return keymap_bindings(app, bindings, parsed, fields["bindings"], false, use_equivalents);
+    return Ok();
+  }
+
+  Result<long> load_keymap(App? app, string source) {
+    if (app == null) return Err("Expected an app");
+    Result<ActionValue> decoded = keymap_json(source);
+    if (decoded.is_err()) return Err(decoded.error());
+    ActionValue[] sections;
+    match decoded.unwrap() {
+      ActionValue::Array(values) => sections = values,
+      _ => return Err("Expected an array of keymap sections"),
+    }
+    KeyBinding[] bindings;
+    for i, section in sections {
+      Result<void> result = keymap_section(app, &bindings, section);
+      if (result.is_err()) return Err("Section \(i + 1): \(result.error())");
+    }
+    app.configured_keys = bindings;
+    app.keymap_revision++;
+    for window in app.windows {
+      sync_keymap(window);
+      invalidate(window);
+    }
+    return Ok(bindings.len);
+  }
+
+  Result<long> load_keymap_file(App app, string path) {
+    Result<string> source = read_file(path);
+    if (source.is_err()) return Err(source.error());
+    Result<long> loaded = load_keymap(app, source.unwrap());
+    if (loaded.is_err()) return Err("\(path): \(loaded.error())");
+    return loaded;
+  }
+}

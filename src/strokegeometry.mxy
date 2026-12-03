@@ -1,0 +1,241 @@
+namespace ui {
+  struct StrokeVector { double x; double y; }
+
+  struct StrokeSample {
+    Point at;
+    double distance;
+    bool corner;
+  }
+
+  static double stroke_length(Point a, Point b) {
+    return hypot((double)b.x - a.x, (double)b.y - a.y);
+  }
+
+  static Point stroke_between(Point a, Point b, double t) {
+    return Point{(float)((double)a.x + ((double)b.x - a.x) * t),
+      (float)((double)a.y + ((double)b.y - a.y) * t)};
+  }
+
+  static void add_stroke_sample(StrokeSample[] *samples, Point at, bool corner) {
+    double distance = 0;
+    if ((*samples).len) {
+      size_t last = (*samples).len - 1;
+      StrokeSample prev = (*samples)[last];
+      distance = prev.distance + stroke_length(prev.at, at);
+      if (distance == prev.distance) {
+        if (corner) (*samples)[last].corner = true;
+        return;
+      }
+    }
+    (*samples).push(StrokeSample{at, distance, corner});
+  }
+
+  static void sample_stroke_cubic(StrokeSample[] *samples, Point a, Point c1, Point c2, Point b,
+    double tolerance, int depth, bool corner) {
+    if (depth == 12 || (stroke_length(c1, stroke_between(a, b, 1.0 / 3)) <= tolerance &&
+        stroke_length(c2, stroke_between(a, b, 2.0 / 3)) <= tolerance)) {
+      add_stroke_sample(samples, b, corner);
+      return;
+    }
+    Point left = stroke_between(a, c1, 0.5), center = stroke_between(c1, c2, 0.5);
+    Point right = stroke_between(c2, b, 0.5);
+    Point first = stroke_between(left, center, 0.5), second = stroke_between(center, right, 0.5);
+    Point mid = stroke_between(first, second, 0.5);
+    sample_stroke_cubic(samples, a, left, first, mid, tolerance, depth + 1, false);
+    sample_stroke_cubic(samples, mid, second, right, b, tolerance, depth + 1, corner);
+  }
+
+  static bool sample_stroke_curve(StrokeSample[] *samples, PathCurve curve, double tolerance) {
+    if (!finite_path_point(curve.from) || !finite_path_point(curve.to) ||
+        !finite_path_point(curve.control) || !finite_path_point(curve.second)) return false;
+    if (curve.kind == PathCurveKind::Elliptical) {
+      PathArc arc = curve.arc;
+      double needed = fabs(arc.angle) * sqrt(path_arc_radius(arc) / (8 * tolerance));
+      if (!isfinite(needed)) return false;
+      int count = needed >= 4096 ? 4096 : (int)ceil(needed);
+      for i in 1..count {
+        double angle = arc.angle * i / count;
+        double sine = sin(angle), half_sine = sin(0.5 * angle);
+        double cosine = -2 * half_sine * half_sine;
+        double x = curve.from.x + arc.cosine_x * cosine + arc.sine_x * sine;
+        double y = curve.from.y + arc.cosine_y * cosine + arc.sine_y * sine;
+        if (!(fabs(x) <= FLT_MAX && fabs(y) <= FLT_MAX)) return false;
+        add_stroke_sample(samples, Point{(float)x, (float)y}, false);
+      }
+      add_stroke_sample(samples, curve.to, true);
+      return true;
+    }
+    Point first = curve.control, second = curve.second;
+    if (curve.kind == PathCurveKind::Quadratic) {
+      first = stroke_between(curve.from, curve.control, 2.0 / 3);
+      second = stroke_between(curve.to, curve.control, 2.0 / 3);
+    }
+    sample_stroke_cubic(samples, curve.from, first, second, curve.to, tolerance, 0, true);
+    return true;
+  }
+
+  static bool sample_stroke_lines(StrokeSample[] *samples, Path source, size_t start, size_t end) {
+    for i in start..end {
+      Point at = source.edges[i].to;
+      if (!finite_path_point(at)) return false;
+      add_stroke_sample(samples, at, true);
+    }
+    return true;
+  }
+
+  static bool sample_stroke_contour(StrokeSample[] *samples, Path source, size_t index, double tolerance) {
+    PathContour contour = source.contours[index], next = next_path_contour(source, index);
+    if (contour.edge_start == next.edge_start && contour.curve_start == next.curve_start) return true;
+    if (!finite_path_point(contour.first)) return false;
+    add_stroke_sample(samples, contour.first, true);
+    size_t edge = contour.edge_start;
+    for i in contour.curve_start..next.curve_start {
+      PathCurve curve = source.curves[i];
+      if (!sample_stroke_lines(samples, source, edge, curve.edge_start) ||
+          !sample_stroke_curve(samples, curve, tolerance)) return false;
+      edge = curve.edge_end;
+    }
+    if (!sample_stroke_lines(samples, source, edge, next.edge_start)) return false;
+    if (contour.closed) add_stroke_sample(samples, contour.first, true);
+    return true;
+  }
+
+  static StrokeVector stroke_direction(Point a, Point b, double length) {
+    return StrokeVector{((double)b.x - a.x) / length, ((double)b.y - a.y) / length};
+  }
+
+  static StrokeVector stroke_right(StrokeVector direction) {
+    return StrokeVector{direction.y, -direction.x};
+  }
+
+  static double stroke_dot_product(StrokeVector a, StrokeVector b) {
+    return a.x * b.x + a.y * b.y;
+  }
+
+  static Point stroke_offset(Point at, StrokeVector along, double a, StrokeVector across, double b) {
+    double x = at.x + along.x * a + across.x * b;
+    double y = at.y + along.y * a + across.y * b;
+    return Point{(float)fmax(-FLT_MAX, fmin(FLT_MAX, x)), (float)fmax(-FLT_MAX, fmin(FLT_MAX, y))};
+  }
+
+  static void stroke_round_arc(Path result, Point at, StrokeVector a, StrokeVector b,
+    double radius, double angle) {
+    double advance = (4.0 / 3) * tan(angle * 0.25) * radius;
+    Point first = stroke_offset(at, a, radius, stroke_right(a), -advance);
+    Point second = stroke_offset(at, b, radius, stroke_right(b), advance);
+    cubic_to(result, first, second, stroke_offset(at, b, radius, StrokeVector{}, 0));
+  }
+
+  static void stroke_round_join(Path result, Point at, StrokeVector a, StrokeVector b,
+    double radius, double angle) {
+    if (angle > 1.5707963267948966) {
+      double c = cos(0.5 * angle), s = sin(0.5 * angle);
+      StrokeVector mid = {a.x * c - a.y * s, a.x * s + a.y * c};
+      stroke_round_arc(result, at, a, mid, radius, angle * 0.5);
+      stroke_round_arc(result, at, mid, b, radius, angle * 0.5);
+    } else {
+      stroke_round_arc(result, at, a, b, radius, angle);
+    }
+  }
+
+  static void stroke_vertex(Path result, Point at, bool first) {
+    if (first) move_to(result, at);
+    else line_to(result, at);
+  }
+
+  static void stroke_join(Path result, Point before, StrokeSample sample, Point after,
+    PathStroke style, bool first) {
+    Point at = sample.at;
+    double radius = style.width * 0.5;
+    double before_length = stroke_length(before, at), after_length = stroke_length(at, after);
+    StrokeVector a = stroke_direction(before, at, before_length);
+    StrokeVector b = stroke_direction(at, after, after_length);
+    StrokeVector r = stroke_right(a), s = stroke_right(b);
+    double cross = a.x * b.y - a.y * b.x;
+    double dot = fmax(-1, fmin(1, stroke_dot_product(a, b)));
+    double divisor = 1 + dot;
+    StrokeVector sum = {r.x + s.x, r.y + s.y};
+    Point start = stroke_offset(at, r, radius, StrokeVector{}, 0);
+    Point end = stroke_offset(at, s, radius, StrokeVector{}, 0);
+    StrokeJoin join = sample.corner ? style.join : StrokeJoin::Round;
+    if (cross < 0 && divisor > 0 && -cross * radius <= fmin(before_length, after_length) * divisor) {
+      // Both offset segments reach the inside intersection.
+      stroke_vertex(result, stroke_offset(at, sum, radius / divisor, StrokeVector{}, 0), first);
+      return;
+    }
+    double limit = style.miter_limit;
+    bool miter = join == StrokeJoin::Miter || join == StrokeJoin::MiterClip;
+    if (cross > 0 && miter && 2 <= limit * limit * divisor) {
+      stroke_vertex(result, stroke_offset(at, sum, radius / divisor, StrokeVector{}, 0), first);
+      return;
+    }
+    stroke_vertex(result, start, first);
+    if (cross < 0) {
+      // Keep the inner boundary within the two segments at sharp reversals.
+      line_to(result, at);
+    } else if (join == StrokeJoin::Round && (cross > 0 || dot < 0)) {
+      stroke_round_join(result, at, r, s, radius, cross > 0 ? atan2(cross, dot) : 3.141592653589793);
+      return;
+    } else if (cross > 0 && join == StrokeJoin::MiterClip) {
+      double norm = hypot(sum.x, sum.y);
+      StrokeVector axis = {sum.x / norm, sum.y / norm};
+      double along = radius * (limit - stroke_dot_product(r, axis)) / stroke_dot_product(a, axis);
+      double back = radius * (limit - stroke_dot_product(s, axis)) / stroke_dot_product(b, axis);
+      line_to(result, stroke_offset(at, r, radius, a, along));
+      line_to(result, stroke_offset(at, s, radius, b, back));
+    }
+    line_to(result, end);
+  }
+
+  static void stroke_cap(Path result, Point at, StrokeVector direction, PathStroke style) {
+    double radius = style.width * 0.5;
+    double extension = style.cap == StrokeCap::Square ? radius : 0;
+    StrokeVector r = stroke_right(direction), s = {-r.x, -r.y};
+    line_to(result, stroke_offset(at, r, radius, direction, extension));
+    if (style.cap == StrokeCap::Round) {
+      stroke_round_arc(result, at, r, direction, radius, 1.5707963267948966);
+      stroke_round_arc(result, at, direction, s, radius, 1.5707963267948966);
+    } else {
+      line_to(result, stroke_offset(at, s, radius, direction, extension));
+    }
+  }
+
+  static void stroke_closed_side(Path result, StrokeSample[] samples, size_t count,
+    PathStroke style, bool reverse) {
+    for i in 0..count {
+      size_t at = reverse ? count - 1 - (size_t)i : (size_t)i;
+      size_t prev = (at + count - 1) % count, next = (at + 1) % count;
+      stroke_join(result, samples[reverse ? next : prev].at, samples[at],
+        samples[reverse ? prev : next].at, style, i == 0);
+    }
+    close_path(result);
+  }
+
+  static void outline_stroke(Path result, StrokeSample[] samples, PathStroke style, bool closed) {
+    if (samples.len < 2) return;
+    size_t last = samples.len - 1;
+    if (closed) {
+      if (last < 2) return;
+      stroke_closed_side(result, samples, last, style, false);
+      stroke_closed_side(result, samples, last, style, true);
+      return;
+    }
+    Point first = samples[0].at, next = samples[1].at;
+    Point end = samples[last].at, prev = samples[last - 1].at;
+    StrokeVector start = stroke_direction(next, first, stroke_length(first, next));
+    StrokeVector finish = stroke_direction(prev, end, stroke_length(prev, end));
+    double radius = style.width * 0.5;
+    move_to(result, stroke_offset(first, stroke_right(start), -radius, start,
+      style.cap == StrokeCap::Square ? radius : 0));
+    for i in 1..last {
+      stroke_join(result, samples[i - 1].at, samples[i], samples[i + 1].at, style, false);
+    }
+    stroke_cap(result, end, finish, style);
+    for i in 1..last {
+      size_t at = last - i;
+      stroke_join(result, samples[at + 1].at, samples[at], samples[at - 1].at, style, false);
+    }
+    stroke_cap(result, first, start, style);
+    close_path(result);
+  }
+}

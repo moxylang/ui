@@ -1,0 +1,71 @@
+#include "ui.mxy"
+using ui;
+
+ref struct Probe {
+  uint8_t[] png;
+  SurfaceStream? image;
+  bool copied;
+  bool pasted;
+  bool empty;
+}
+
+static void read_png(void *context, const uint8_t *bytes, size_t length) {
+  Probe probe = *(Probe *)context;
+  assert(length > 8 && bytes[0] == 137 && bytes[1] == 80 && bytes[2] == 78 && bytes[3] == 71);
+  for i in 0..length { probe.png.push(bytes[i]); }
+}
+
+static uint8_t[] padded_row() {
+  return [64, 16, 0, 128, 0, 0, 0, 0, 99, 99, 99, 99, 12, 34, 56, 255, 90, 90, 90, 90];
+}
+
+static void codec() {
+  uint8_t[] bytes = padded_row();
+  Probe probe = Probe{};
+  assert(mx_clipboard_encode(2, 2, 12, &bytes[0], bytes.len, &probe, read_png) == 1);
+  SurfaceStream image = surface_stream();
+  uint8_t[] png = probe.png;
+  assert(mx_clipboard_decode(&png[0], png.len, 0, &image, clipboard_pixels) == 1);
+  SurfacePixels pixels = image.frame;
+  assert(pixels.width == 2 && pixels.height == 2 && pixels.stride == 8);
+  for i in 0..8 {
+    assert(pixels.bytes[i] == bytes[i] && pixels.bytes[i + 8] == bytes[i + 12]);
+  }
+  assert(mx_clipboard_encode(2, 2, 12, &bytes[0], bytes.len - 1, &probe, read_png) == 0);
+  assert(mx_clipboard_decode(&png[0], 7, 0, &image, clipboard_pixels) == 0);
+}
+
+static int headless(App app) {
+  Window window = open_window(app, WindowOptions{ .width = 80, .height = 60 }, (Window target) => {
+    (void)target;
+    return div();
+  })!;
+  SurfaceStream source = surface_stream();
+  uint8_t[] bytes = padded_row();
+  assert(present_surface(null, source, 2, 2, 12, bytes));
+  Probe probe = Probe{};
+  clipboard_write("Text");
+  assert(clipboard_copy_image(window, source, (Result<bool> result) => {
+    probe.copied = result.is_ok() && result.unwrap();
+  }));
+  assert(probe.copied && clipboard_read() == null);
+  clear_surface(null, source);
+  assert(clipboard_paste_image(window, (Result<SurfaceStream> result) => {
+    assert(result.is_ok());
+    probe.image = result.unwrap();
+    probe.pasted = true;
+  }));
+  assert(probe.pasted && probe.image!.id != source.id && probe.image!.frame.bytes[0] == 64);
+  clipboard_write("Replacement");
+  assert(clipboard_paste_image(window, (Result<SurfaceStream> result) => {
+    probe.empty = result.is_err();
+  }));
+  assert(probe.empty && clipboard_read() == "Replacement");
+  return 0;
+}
+
+int main() {
+  codec();
+  assert(run_headless(headless) == 0);
+  return 0;
+}

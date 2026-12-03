@@ -1,0 +1,119 @@
+#include <float.h>
+#include <math.h>
+
+namespace ui {
+  struct PathTransform {
+    Point x_axis;
+    Point y_axis;
+    Point translation;
+  }
+
+  PathTransform path_transform(float degrees, float scale_x, float scale_y, Point translation) {
+    double radians = fmod((double)degrees, 360) * 0.017453292519943295;
+    float c = (float)cos(radians), s = (float)sin(radians);
+    return PathTransform{
+      .x_axis = Point{c * scale_x, s * scale_x},
+      .y_axis = Point{-s * scale_y, c * scale_y},
+      .translation = translation,
+    };
+  }
+
+  static Point map_path_point(PathTransform transform, Point at, Point translation) {
+    double x = (double)transform.x_axis.x * at.x + (double)transform.y_axis.x * at.y + translation.x;
+    double y = (double)transform.x_axis.y * at.x + (double)transform.y_axis.y * at.y + translation.y;
+    if (!(fabs(x) <= FLT_MAX && fabs(y) <= FLT_MAX)) return Point{NAN, NAN};
+    return Point{(float)x, (float)y};
+  }
+
+  PathTransform then_path_transform(PathTransform first, PathTransform next) {
+    return PathTransform{
+      .x_axis = map_path_point(next, first.x_axis, Point{}),
+      .y_axis = map_path_point(next, first.y_axis, Point{}),
+      .translation = map_path_point(next, first.translation, next.translation),
+    };
+  }
+
+  static bool finite_path_point(Point at) { return isfinite(at.x) && isfinite(at.y); }
+
+  static bool append_transformed_lines(Path result, Path source, PathTransform transform,
+    size_t first, size_t end) {
+    for i in first..end {
+      Segment segment = source.edges[i];
+      Point from = map_path_point(transform, segment.from, transform.translation);
+      Point to = map_path_point(transform, segment.to, transform.translation);
+      if (!finite_path_point(from) || !finite_path_point(to)) return false;
+      append_path_edge(result, from, to);
+      result.last = to;
+    }
+    return true;
+  }
+
+  static double path_arc_radius(PathArc arc) {
+    // the largest singular value bounds chord error in transformed coordinates
+    double scale = fmax(hypot(arc.cosine_x, arc.cosine_y), hypot(arc.sine_x, arc.sine_y));
+    if (scale == 0) return 0;
+    double ax = arc.cosine_x / scale, ay = arc.cosine_y / scale;
+    double bx = arc.sine_x / scale, by = arc.sine_y / scale;
+    double aa = ax * ax + ay * ay, bb = bx * bx + by * by;
+    double cross = ax * bx + ay * by;
+    return scale * sqrt((aa + bb + hypot(aa - bb, 2 * cross)) * 0.5);
+  }
+
+  static bool append_transformed_curve(Path result, PathCurve curve, PathTransform transform) {
+    Point from = map_path_point(transform, curve.from, transform.translation);
+    Point to = map_path_point(transform, curve.to, transform.translation);
+    if (!finite_path_point(from) || !finite_path_point(to)) return false;
+    result.last = from;
+    result.moved = true;
+    if (curve.kind == PathCurveKind::Elliptical) {
+      Point x = transform.x_axis, y = transform.y_axis;
+      PathArc arc = curve.arc;
+      PathArc mapped = {
+        .cosine_x = x.x * arc.cosine_x + y.x * arc.cosine_y,
+        .cosine_y = x.y * arc.cosine_x + y.y * arc.cosine_y,
+        .sine_x = x.x * arc.sine_x + y.x * arc.sine_y,
+        .sine_y = x.y * arc.sine_x + y.y * arc.sine_y,
+        .angle = arc.angle,
+      };
+      double radius = path_arc_radius(mapped);
+      if (!isfinite(radius)) return false;
+      append_path_arc(result, mapped, to, radius);
+      return true;
+    }
+
+    Point control = map_path_point(transform, curve.control, transform.translation);
+    if (!finite_path_point(control)) return false;
+    if (curve.kind == PathCurveKind::Quadratic) {
+      quad_to(result, control, to);
+      return true;
+    }
+    Point second = map_path_point(transform, curve.second, transform.translation);
+    if (!finite_path_point(second)) return false;
+    cubic_to(result, control, second, to);
+    return true;
+  }
+
+  Path transform_path(Path source, PathTransform transform) {
+    Path result = path();
+    if (!source || !source.moved || !finite_path_point(transform.x_axis) ||
+        !finite_path_point(transform.y_axis) || !finite_path_point(transform.translation)) return result;
+    for i in 0..source.contours.len {
+      PathContour contour = source.contours[i];
+      PathContour next = next_path_contour(source, i);
+      Point at = map_path_point(transform, contour.first, transform.translation);
+      if (!finite_path_point(at)) return path();
+      move_to(result, at);
+      size_t cursor = contour.edge_start;
+      for j in contour.curve_start..next.curve_start {
+        PathCurve curve = source.curves[j];
+        if (!append_transformed_lines(result, source, transform, cursor, curve.edge_start) ||
+            !append_transformed_curve(result, curve, transform)) return path();
+        cursor = curve.edge_end;
+      }
+      if (!append_transformed_lines(result, source, transform, cursor, next.edge_start)) return path();
+      if (contour.closed) close_path(result);
+    }
+    result.winding_antialias = source.winding_antialias;
+    return result;
+  }
+}

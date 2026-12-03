@@ -1,0 +1,272 @@
+namespace ui {
+  enum Axis { Column, Row, Overlay, Grid, Block }
+  enum Align { Start, Center, End, Stretch, Baseline, PhysicalStart, PhysicalEnd }
+  enum AlignSelf { Inherit, Start, Center, End, Stretch, Baseline, PhysicalStart, PhysicalEnd }
+  enum Justify { Start, Center, End, Between, Around, Evenly, PhysicalStart, PhysicalEnd, Stretch }
+  enum FlexWrap { NoWrap, Wrap, WrapReverse }
+  enum AlignLines { Stretch, Start, Center, End, Between, Around, Evenly, PhysicalStart, PhysicalEnd }
+  enum Position { Relative, Absolute }
+  enum Cursor {
+    Arrow, Pointer, Text, Crosshair, OpenHand, ClosedHand,
+    ResizeLeft, ResizeRight, ResizeLeftRight, ResizeUp, ResizeDown, ResizeUpDown,
+    ResizeUpLeftDownRight, ResizeUpRightDownLeft, ResizeColumn, ResizeRow,
+    VerticalText, OperationNotAllowed, DragLink, DragCopy, ContextualMenu, Inherit,
+  }
+  enum Overflow { Visible, Clip, Scroll }
+  enum ScrollAxes { Flow, Horizontal, Vertical, Both }
+  enum Unit { Auto, Pixels, Percent, AutoMargin }
+  enum EventKind {
+    Move, Down, Up, Scroll, Key, Text, Mark, Enter, Leave, Focus, Blur, ReplaceText,
+    SetValue, SelectText, EditText, KeyRelease, ModifiersChanged
+  }
+
+  enum Role { None, Label, Button, Checkbox, Slider, TextField, Image, TextArea, ModalDialog }
+  enum DropKind { File, Text, Item }
+  enum DropMask { AcceptFiles = 1, AcceptText = 2, AcceptItems = 4 };
+
+  struct Drop {
+    DropKind kind;
+    string value;
+    Point at;
+  }
+
+  struct Accessibility {
+    Role role;
+    string label;
+    string value;
+    long anchor;
+    long caret;
+  }
+
+  struct KeyboardModifiers {
+    int held;
+    bool caps_lock;
+    bool function;
+  }
+
+  struct Event {
+    EventKind kind;
+    Point at;
+    Point delta;
+    Bounds bounds;
+    int key;
+    int modifiers;
+    bool caps_lock;
+    bool function;
+    string text;
+    long start;
+    long end;
+    bool repeat;
+    bool has_text_range;
+    bool default_prevented;
+    bool pointer_captured;
+    int click_count;
+    bool has_mark_edit;
+    long replace_start;
+    long replace_end;
+    long mark_start;
+    long mark_end;
+  }
+
+  struct Length { Unit unit; float value; }
+  struct Edges { Length top; Length right; Length bottom; Length left; }
+  enum TextDirection { Auto, LeftToRight, RightToLeft }
+  struct TextLine { string text; float height; TextDirection direction; }
+
+  enum GridUnit { Auto, Pixels, Percent, Fraction, MinContent, MaxContent, FitPixels, FitPercent }
+  enum GridFlow { Row, Column, RowDense, ColumnDense }
+  enum GridRepeat { Once, AutoFill, AutoFit }
+  enum GridAlign { Inherit, Start, Center, End, Stretch, Baseline }
+
+  struct GridLength { GridUnit unit; float value; }
+  struct GridTrack { GridLength min; GridLength max; }
+  struct GridPlacement { int start; int end; int span; }
+
+  ref struct GridTemplate {
+    GridTrack[] columns;
+    GridTrack[] rows;
+    GridTrack[] auto_columns;
+    GridTrack[] auto_rows;
+    Length column_gap;
+    Length row_gap;
+    GridRepeat repeat_columns;
+    GridRepeat repeat_rows;
+    GridFlow flow;
+    GridAlign justify_items;
+    GridAlign align_items;
+    AlignLines justify_tracks;
+    AlignLines align_tracks;
+  }
+
+  struct Style {
+    Length width;
+    Length height;
+    float min_width;
+    float min_height;
+    float max_width;
+    float max_height;
+    float grow;
+    float shrink;
+    Length basis;
+    float aspect_ratio;
+    Insets padding;
+    Edges margin;
+    float gap;
+    Length row_gap;
+    Length column_gap;
+    int columns;
+    int span;
+    GridTemplate grid;
+    GridPlacement grid_column;
+    GridPlacement grid_row;
+    GridAlign grid_justify_self;
+    GridAlign grid_align_self;
+    float opacity;
+    Axis axis;
+    Align align;
+    AlignSelf align_self;
+    Justify justify;
+    FlexWrap wrap;
+    AlignLines align_lines;
+    bool reverse;
+    Position position;
+    Edges edges;
+    Overflow overflow;
+    ScrollAxes scroll_axes;
+    Paint paint;
+  }
+
+  ref struct Element {
+    Style style;
+    Element[] children;
+    ElementAnchor? anchor;
+    Tooltip tooltip;
+    uint64_t layout_stamp;
+    bool anchor_hidden;
+    bool deferred;
+    bool deferred_clip;
+    int deferred_priority;
+    MeasuredList? list;
+    bool fixed_list;
+    ScrollHandle? scroll_handle;
+    int list_index;
+    bool focus_only;
+    string text;
+    TextSpan[] spans;
+    bool wrap_text;
+    TextDirection text_direction;
+    string id;
+    map[string, string] key_context;
+    ActionListener[] actions;
+    Font font;
+    float text_size;
+    uint32_t text_color;
+    bool focusable;
+    int tab_index;
+    bool tab_group;
+    bool skip_tab;
+    bool retain_focus;
+    bool disabled;
+    Cursor cursor;
+    Accessibility access;
+    fn(int, Bounds, Bounds) access_text;
+    fn() on_click;
+    fn(Event) -> bool on_event;
+    PointerListener[] pointer_listeners;
+    fn(Drop) -> bool on_drop;
+    int drop_types;
+    string drag_item;
+    string drag_text;
+    string drag_file;
+    fn(Canvas) draw;
+    ElementAnimation? animation;
+    Size image_size;
+    Size intrinsic;
+    float natural_text_height;
+    float text_baseline;
+    TextLine[] text_lines;
+    float text_layout_width;
+    float text_layout_height;
+    bool width_reflow;
+    float fitted_width;
+    float fitted_height;
+    float min_layout_width;
+    float baseline_width;
+    float baseline_height;
+    float fitted_baseline;
+    bool has_fitted_baseline;
+    Bounds bounds;
+    Bounds clip;
+    // scalar fields project the position and limit onto the primary scroll axis
+    float scroll;
+    float scroll_max;
+    // both distances are measured from the flow start
+    Point scroll_position;
+    Point scroll_limits;
+  }
+
+  Length px(float value) { return Length{ .unit = Unit::Pixels, .value = value }; }
+  Length percent(float value) { return Length{ .unit = Unit::Percent, .value = value / 100 }; }
+  Length auto_margin() { return Length{ .unit = Unit::AutoMargin }; }
+
+  Element div() {
+    return Element{ .cursor = Cursor::Inherit, .style = Style{ .opacity = 1, .align = Align::Stretch } };
+  }
+
+  Element row() {
+    Element e = div();
+    e.style.axis = Axis::Row;
+    return e;
+  }
+
+  Element stack() {
+    Element e = div();
+    e.style.axis = Axis::Overlay;
+    return e;
+  }
+
+  Element block() {
+    Element e = div();
+    e.style.axis = Axis::Block;
+    return e;
+  }
+
+  Element grid(int columns) {
+    Element e = div();
+    e.style.axis = Axis::Grid;
+    e.style.columns = columns > 0 ? columns : 1;
+    return e;
+  }
+
+  Element label(string content, float size, Font font, uint32_t color) {
+    Element e = div();
+    e.text = content;
+    e.text_size = size;
+    e.font = font;
+    e.text_color = color;
+    e.access.role = Role::Label;
+    return e;
+  }
+
+  Element canvas(fn(Canvas) draw) {
+    Element e = div();
+    e.draw = draw;
+    return e;
+  }
+
+  Element child(Element parent, Element? item) {
+    if (item != null) parent.children.push(item);
+    return parent;
+  }
+
+  Element children(Element parent, Element[] items) {
+    for item in items { child(parent, item); }
+    return parent;
+  }
+
+  Element grow(Element e, float weight) {
+    e.style.grow = weight;
+    e.style.shrink = 1;
+    return e;
+  }
+}

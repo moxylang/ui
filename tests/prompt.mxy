@@ -1,0 +1,81 @@
+#include "ui.mxy"
+using ui;
+
+ref struct Record { int choice; int selections; int background; }
+
+static PromptOptions confirmation() {
+  return PromptOptions{ .title = "Clear session notes?", .detail = "The session text will be removed.",
+    .level = PromptLevel::Warning, .buttons = [
+      PromptButton{ .title = "Clear notes", .kind = PromptButtonKind::Destructive },
+      PromptButton{ .title = "Keep notes", .kind = PromptButtonKind::Cancel },
+    ],
+  };
+}
+
+static void key(Window window, int code, int modifiers) {
+  test_dispatch(window, Event{ .kind = EventKind::Key, .key = code, .modifiers = modifiers });
+}
+
+void main() {
+  Record record = Record{};
+  ControlTheme theme = ControlTheme{ .fill = rgb(0xffffff), .text = rgb(0x17243d),
+    .quiet = rgb(0x53627d), .accent = rgb(0x2c6e64), .stroke = rgb(0xd3d9e4) };
+  TextInput notes = text_input("Keep this text");
+  Window window = test_window(360, 225, (Window current) => {
+    Element root = div();
+    child(root, text_field(current, "notes", notes, "Session notes", theme));
+    Element button = button(current, "underlying", "Background action", theme, () => record.background++);
+    child(root, deferred(button, 20));
+    on_action(root, "background", ActionPhase::Bubble, (Window current, Action command) => {
+      assert(current != null && command.name == "background");
+      record.background++;
+      return true;
+    });
+    return root;
+  })!;
+  bind(window, KeyB, 0, () => record.background++);
+  bind_action(window, [keystroke(KeyR, 0)], null, action("background"));
+  focus(window, "notes");
+  fn(Window, int) complete = (Window current, int choice) => {
+    assert(focused(current, "notes"));
+    record.choice = choice;
+    record.selections++;
+  };
+
+  assert(!prompt(window, PromptOptions{}, theme, complete));
+  assert(prompt(window, confirmation(), theme, complete));
+  assert(!prompt(window, confirmation(), theme, complete));
+  focus(window, "notes");
+  assert(!accessible_action(window, "underlying", AccessPress, null, 0, 0));
+  assert(!dispatch_action_to(window, "notes", action("background")));
+  test_refresh(window);
+  assert(focused(window, prompt_button_id(1)));
+  assert(window.root != window.scene_root && by_id(window.scene_root, "notes") != null);
+  assert(!test_click(window, "underlying"));
+  assert(!dispatch_action(window, action("background")));
+  key(window, KeyB, 0);
+  key(window, KeyR, 0);
+  test_dispatch(window, Event{ .kind = EventKind::Text, .text = "blocked" });
+  test_dispatch(window, Event{ .kind = EventKind::Down, .key = 1, .at = Point{ .x = 3, .y = 3 } });
+  test_dispatch(window, Event{ .kind = EventKind::Up, .key = 1, .at = Point{ .x = 3, .y = 3 } });
+  assert(record.background == 0 && notes.value == "Keep this text" && record.selections == 0);
+  assert(focused(window, prompt_button_id(1)));
+  key(window, KeyTab, 0);
+  assert(focused(window, prompt_button_id(0)));
+  key(window, KeyTab, Shift);
+  assert(focused(window, prompt_button_id(1)));
+  key(window, KeyEscape, 0);
+  assert(record.choice == 1 && record.selections == 1 && focused(window, "notes"));
+
+  assert(prompt(window, confirmation(), theme, complete));
+  test_refresh(window);
+  key(window, KeyTab, 0);
+  key(window, KeyReturn, 0);
+  assert(record.choice == 0 && record.selections == 2);
+  assert(prompt(window, confirmation(), theme, complete));
+  assert(cancel_prompt(window) && !cancel_prompt(window));
+  assert(record.choice == 1 && record.selections == 3);
+  assert(prompt(window, confirmation(), theme, complete));
+  close_window(window);
+  assert(record.selections == 3);
+}

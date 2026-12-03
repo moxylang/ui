@@ -1,0 +1,204 @@
+#include "ui.mxy"
+using ui;
+
+ref struct Counter {
+  int count;
+  TextInput input;
+}
+
+ref struct ReleaseTrace {
+  string[] received;
+  bool stop;
+  int shortcuts;
+}
+
+ref struct LayoutTrace { int changes; }
+
+static int check_keyboard_layout(App app) {
+  LayoutTrace trace = LayoutTrace{};
+  KeyboardLayout us = KeyboardLayout{ .id = "us", .name = "English (US)" };
+  KeyboardLayout de = KeyboardLayout{ .id = "de", .name = "German" };
+  assert(keyboard_layout(app).id == null);
+  Signal changes = keyboard_layout_changes(app)!;
+  assert(changes == keyboard_layout_changes(app));
+  Subscription listener = observe(changes, () => {
+    KeyboardLayout current = keyboard_layout(app);
+    assert(current.id == "de" && current.name == "German");
+    trace.changes++;
+  })!;
+  assert(test_set_keyboard_layout(app, us));
+  assert(test_set_keyboard_layout(app, de));
+  assert(keyboard_layout(app).id == "de" && trace.changes == 0);
+  assert(test_run_until_parked(app) && trace.changes == 1);
+  assert(test_set_keyboard_layout(app, us) && test_set_keyboard_layout(app, de));
+  assert(test_run_until_parked(app) && trace.changes == 1);
+  unobserve(listener);
+  assert(test_set_keyboard_layout(app, KeyboardLayout{}));
+  assert(test_run_until_parked(app) && keyboard_layout(app).name == null);
+  return 0;
+}
+
+static void check_key_release() {
+  ReleaseTrace trace = ReleaseTrace{};
+  Window window = test_window(200, 110, (Window target) => {
+    Element key = button(target, "space", "Space", ControlTheme{}, null);
+    key.on_event = (Event event) => {
+      if (event.kind != EventKind::KeyRelease) return false;
+      assert(event.key == KeySpace && event.modifiers == Shift && !event.repeat);
+      assert(event.bounds.w > 0);
+      trace.received.push("target");
+      return trace.stop;
+    };
+    Element parent = div();
+    child(parent, key);
+    parent.on_event = (Event event) => {
+      if (event.kind != EventKind::KeyRelease) return false;
+      trace.received.push("parent");
+      return true;
+    };
+    return parent;
+  })!;
+  focus(window, "space");
+  bind(window, KeySpace, Shift, () => { trace.shortcuts++; });
+  assert(test_dispatch(window, Event{ .kind = EventKind::Key, .key = KeySpace, .modifiers = Shift }));
+  assert(trace.shortcuts == 1 && trace.received.len == 0);
+  Event up = Event{ .kind = EventKind::KeyRelease, .key = KeySpace, .modifiers = Shift };
+  assert(test_dispatch(window, up));
+  assert(trace.received == ["target", "parent"] && trace.shortcuts == 1);
+  trace.stop = true;
+  assert(test_dispatch(window, up));
+  assert(trace.received == ["target", "parent", "target"] && trace.shortcuts == 1);
+}
+
+ref struct ModifierTrace { KeyboardModifiers[] states; }
+
+static int check_modifiers(App app) {
+  ModifierTrace trace = ModifierTrace{};
+  Window window = open_window(app, WindowOptions{ .width = 220, .height = 120 }, (Window target) => {
+    Element root = div();
+    child(root, button(target, "target", "Key target", ControlTheme{}, null));
+    root.on_event = (Event event) => {
+      if (event.kind != EventKind::ModifiersChanged) return false;
+      KeyboardModifiers state = window_modifiers(target);
+      assert(state.held == event.modifiers && state.caps_lock == event.caps_lock &&
+        state.function == event.function);
+      trace.states.push(state);
+      return true;
+    };
+    return root;
+  })!;
+  focus(window, "target");
+  Event changed = Event{ .kind = EventKind::ModifiersChanged, .modifiers = Shift | Alt,
+    .caps_lock = true, .function = true };
+  assert(test_dispatch(window, changed));
+  assert(!test_dispatch(window, changed) && trace.states.len == 1);
+  assert(window_modifiers(window).held == (Shift | Alt));
+  assert(test_set_window_active(window, false));
+  KeyboardModifiers blurred = window_modifiers(window);
+  assert(trace.states.len == 2 && !blurred.held && blurred.caps_lock && !blurred.function);
+  assert(!test_dispatch(window, changed) && trace.states.len == 2);
+  assert(test_set_window_active(window, true));
+  assert(test_dispatch(window, Event{ .kind = EventKind::ModifiersChanged }));
+  KeyboardModifiers released = window_modifiers(window);
+  assert(trace.states.len == 3 && !released.held && !released.caps_lock && !released.function);
+  return 0;
+}
+
+ref struct SimulatedInput {
+  TextInput input;
+  int chords;
+  int ready;
+  int future;
+  int frames;
+  int[] releases;
+}
+
+static int check_simulated_input(App app) {
+  SimulatedInput probe = SimulatedInput{ .input = text_input("") };
+  Window window = open_window(app, WindowOptions{ .width = 280, .height = 135 }, (Window target) => {
+    Element root = child(div(), text_field(target, "entry", probe.input, "Name", ControlTheme{}));
+    root.on_event = (Event event) => {
+      if (event.kind == EventKind::KeyRelease) probe.releases.push(event.key);
+      return false;
+    };
+    on_action(root, "chord", ActionPhase::Bubble, (Window target, Action command) => {
+      probe.chords++;
+      after(0, () => { probe.ready++; });
+      after(0.5, () => { probe.future++; });
+      return true;
+    });
+    return root;
+  })!;
+  assert(bind_action(window, [keystroke(KeyJ, 0), keystroke(KeyK, 0)], null, action("chord")));
+  focus(window, "entry");
+  assert(test_keystrokes(window, "a shift-shift-b").is_err() && !probe.input.value.len);
+  assert(test_keystrokes(window, "shift-a\tshift-1 space é").unwrap() == 4);
+  assert(probe.input.value == "A! é" && probe.releases == [KeyA, Key1, KeySpace, -1]);
+  assert(!test_type_text(window, "bad" + string((char)0) + "text"));
+  assert(!test_type_text(window, string((char)255)));
+  assert(test_type_text(window, " 👩‍💻"));
+  assert(test_keystrokes(window, "backspace").unwrap() == 1 && probe.input.value == "A! é ");
+  assert(test_keystrokes(window, "secondary-a secondary-x").unwrap() == 2);
+  assert(probe.input.value == "" && clipboard_read() == "A! é ");
+  assert(test_keystrokes(window, "secondary-v").unwrap() == 1 && probe.input.value == "A! é ");
+
+  on_next_frame(window, (Window target, double time) => { probe.frames++; });
+  assert(test_keystrokes(window, "j").unwrap() == 1 && pending_keystrokes(window).len == 1);
+  assert(probe.input.value == "A! é " && !probe.frames && test_time(app) == 0);
+  assert(test_keystrokes(window, "k").unwrap() == 1);
+  assert(probe.chords == 1 && probe.ready == 1 && !probe.future && !probe.frames && test_time(app) == 0);
+  assert(probe.input.value == "A! é " && !pending_keystrokes(window).len);
+  assert(test_keystrokes(window, "j q").unwrap() == 2 && probe.input.value == "A! é jq");
+  assert(test_run_until_parked(app) && !probe.future && !probe.frames);
+  assert(test_advance_app(app, 0.5) && probe.future == 1 && probe.frames == 1);
+
+  assert(test_set_window_active(window, false) && test_keystrokes(window, "a").is_err());
+  assert(!test_type_text(window, "a") && probe.input.value == "A! é jq");
+  assert(test_set_window_active(window, true));
+  bind(window, KeyF2, 0, () => close_window(window));
+  assert(test_keystrokes(window, "f2 a").unwrap() == 1 && window.closed);
+  return 0;
+}
+
+void main() {
+  check_key_release();
+  assert(run_headless(check_modifiers) == 0);
+  assert(run_headless(check_keyboard_layout) == 0);
+  assert(run_headless(check_simulated_input) == 0);
+  Counter model = Counter{ .input = text_input("") };
+  Window window = test_window(300, 180, (Window window) => {
+    Element box = div();
+    box.style.padding = inset(10, 10);
+    box.style.gap = 5;
+    child(box, button(window, "add", "Add", ControlTheme{}, () => { model.count++; }));
+    child(box, text_field(window, "entry", model.input, "Name", ControlTheme{}));
+    return box;
+  })!;
+  assert(window != null);
+  Point button_at = Point{ .x = 20, .y = 20 };
+  test_dispatch(window, Event{ .kind = EventKind::Down, .at = button_at, .key = 1 });
+  assert(pressed(window, "add") && focused(window, "add"));
+  test_dispatch(window, Event{ .kind = EventKind::Up, .at = button_at, .key = 1 });
+  assert(model.count == 1 && !pressed(window, "add"));
+  test_dispatch(window, Event{ .kind = EventKind::Key, .key = KeyReturn });
+  assert(model.count == 2);
+  test_dispatch(window, Event{ .kind = EventKind::Key, .key = KeyTab });
+  assert(focused(window, "entry"));
+  test_dispatch(window, Event{ .kind = EventKind::Text, .text = "A👩‍💻" });
+  assert(model.input.value == "A👩‍💻");
+  test_dispatch(window, Event{ .kind = EventKind::Key, .key = KeyBackspace });
+  assert(model.input.value == "A");
+  test_dispatch(window, Event{ .kind = EventKind::Key, .key = KeyA, .modifiers = primary_modifier() });
+  test_dispatch(window, Event{ .kind = EventKind::Mark, .text = "で" });
+  assert(model.input.marked == "で" && model.input.value == "A");
+  test_dispatch(window, Event{ .kind = EventKind::Text, .text = "東京" });
+  assert(model.input.value == "東京" && model.input.marked == null);
+  assert(test_drop(window, Drop{
+    .kind = DropKind::Text, .at = Point{ .x = 30, .y = 65 }, .value = " studio",
+  }));
+  assert(model.input.value == "東京 studio");
+  test_dispatch(window, Event{ .kind = EventKind::Text, .text = "\nroom" });
+  assert(model.input.value == "東京 studio room");
+  test_dispatch(window, Event{ .kind = EventKind::Key, .key = KeyZ, .modifiers = primary_modifier() });
+  assert(model.input.value == "東京 studio");
+}

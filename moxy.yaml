@@ -1,0 +1,28 @@
+project:
+  name: "moxyui"
+  version: "0.1.0"
+  type: "lib"
+
+build:
+  cflags: "-Wall -Wextra -fobjc-arc"
+  ldflags: "-Lbuild/svg/release -lmoxysvg -lmoxyscene -framework AppKit -framework Metal -framework CoreText -framework QuartzCore -framework ImageIO -framework CoreVideo -framework Carbon"
+  sources:
+    - "platform/macos/window.m"
+    - "platform/macos/drag.m"
+    - "platform/macos/clipboard.m"
+    - "platform/macos/menu.m"
+    - "platform/macos/fileprompt.m"
+    - "platform/macos/desktop.m"
+    - "platform/macos/display.m"
+    - "platform/macos/keyboard.m"
+    - "platform/macos/appearance.m"
+    - "platform/macos/power.m"
+    - "platform/macos/accessibility.m"
+    - "platform/macos/textaccess.m"
+    - "platform/macos/renderer.m"
+    - "platform/macos/surface.m"
+    - "platform/macos/snapshot.m"
+    - "platform/macos/svg.m"
+    - "platform/macos/font.m"
+    - "platform/macos/glyph.m"
+    - "platform/macos/text.m"

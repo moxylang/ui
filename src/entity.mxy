@@ -1,0 +1,198 @@
+namespace ui {
+  ref struct Entity {
+    weak App app;
+    uint64_t id;
+    bool updating;
+    bool pending;
+    EntityLink[] observers;
+  }
+
+  ref struct WeakEntity {
+    weak Entity value;
+    uint64_t id;
+  }
+
+  ref struct EntitySubscription {
+    fn(Entity) receive;
+    fn(App, uint64_t) released;
+  }
+
+  ref struct EntityLink {
+    weak EntitySubscription subscription;
+  }
+
+  ref struct EntityRelease {
+    WeakEntity? source;
+    EntityLink[] listeners;
+  }
+
+  struct EntityEffect { fn() run; }
+
+  Entity? new_entity(App? app) {
+    if (app == null) return null;
+    app.entity_serial++;
+    return Entity{ .app = app, .id = app.entity_serial };
+  }
+
+  uint64_t entity_id(Entity? entity) {
+    return entity == null ? 0 : entity.id;
+  }
+
+  WeakEntity? weak_entity(Entity? entity) {
+    if (entity == null) return null;
+    return WeakEntity{ .value = entity, .id = entity.id };
+  }
+
+  Entity? upgrade_entity(WeakEntity? handle) {
+    if (handle == null) return null;
+    Entity? source = handle.value;
+    if (source == null || source.app == null) return null;
+    return source;
+  }
+
+  static void drain_entities(App? app) {
+    if (app == null || app.entity_depth > 0 || app.entity_draining) return;
+    if (app.entity_effects.len == 0 && app.entity_releases.len == 0) return;
+    app.entity_draining = true;
+    int i = 0;
+    while (true) {
+      if (release_entities(app)) continue;
+      if (i == app.entity_effects.len) break;
+      fn() effect = app.entity_effects[i].run;
+      app.entity_effects[i] = EntityEffect{};
+      i++;
+      effect();
+    }
+    app.entity_effects = null;
+    app.entity_draining = false;
+  }
+
+  static void queue_entity_effect(App app, fn() effect) {
+    app.entity_effects.push(EntityEffect{ .run = effect });
+    drain_entities(app);
+  }
+
+  static void begin_entities(App? app) { if (app != null) app.entity_depth++; }
+
+  static void finish_entities(App? app) {
+    if (app == null) return;
+    app.entity_depth--;
+    drain_entities(app);
+  }
+
+  void batch_entities(App? app, fn() update) {
+    if (app == null || update == null) return;
+    begin_entities(app);
+    defer finish_entities(app);
+    update();
+  }
+
+  bool update_entity(Entity? entity, fn(Entity) update) {
+    if (entity == null || update == null || entity.updating) return false;
+    App? app = entity.app;
+    if (app == null) return false;
+    begin_entities(app);
+    defer finish_entities(app);
+    // defer doesn't see the narrowing above, so it gets a non-optional handle
+    Entity updating = entity;
+    updating.updating = true;
+    defer updating.updating = false;
+    update(updating);
+    return true;
+  }
+
+  static void prune_entity_links(EntityLink[] *links) {
+    EntityLink[] live;
+    bool pruned = false;
+    for i, link in *links {
+      EntitySubscription? sub = link.subscription;
+      if (sub != null && (sub.receive != null || sub.released != null)) {
+        if (pruned) live.push(link);
+      } else if (!pruned) {
+        live = (*links).slice(0, i);
+        pruned = true;
+      }
+    }
+    if (pruned) *links = live;
+  }
+
+  static EntitySubscription? listen_entity(EntityLink[] *links, fn(Entity) receive) {
+    if (receive == null) return null;
+    prune_entity_links(links);
+    EntitySubscription sub = EntitySubscription{ .receive = receive };
+    (*links).push(EntityLink{ .subscription = sub });
+    return sub;
+  }
+
+  static void deliver_entity(Entity source, EntityLink[] links) {
+    for link in links {
+      EntitySubscription? sub = link.subscription;
+      if (sub == null) continue;
+      fn(Entity) receive = sub.receive;
+      if (receive != null) receive(source);
+    }
+  }
+
+  EntitySubscription? observe_entity(Entity? entity, fn(Entity) receive) {
+    if (entity == null || entity.app == null) return null;
+    return listen_entity(&entity.observers, receive);
+  }
+
+  EntitySubscription? on_entity_release(Entity? entity, fn(App, uint64_t) receive) {
+    if (entity == null || receive == null) return null;
+    App? app = entity.app;
+    if (app == null) return null;
+    EntityRelease? entry = app.entity_releases.has(entity.id) ? app.entity_releases[entity.id] : null;
+    if (entry == null) {
+      entry = EntityRelease{ .source = weak_entity(entity) };
+      app.entity_releases[entity.id] = entry;
+    }
+    prune_entity_links(&entry.listeners);
+    EntitySubscription sub = EntitySubscription{ .released = receive };
+    entry.listeners.push(EntityLink{ .subscription = sub });
+    return sub;
+  }
+
+  static bool release_entities(App app) {
+    bool changed = false;
+    for id, entry in app.entity_releases {
+      prune_entity_links(&entry.listeners);
+      if (entry.listeners.len == 0) {
+        app.entity_releases.remove(id);
+        continue;
+      }
+      if (upgrade_entity(entry.source) != null) continue;
+      app.entity_releases.remove(id);
+      changed = true;
+      for link in entry.listeners {
+        EntitySubscription? sub = link.subscription;
+        if (sub == null || sub.released == null) continue;
+        fn(App, uint64_t) receive = sub.released;
+        sub.released = null;
+        receive(app, id);
+      }
+    }
+    return changed;
+  }
+
+  void unsubscribe_entity(EntitySubscription? sub) {
+    if (sub == null) return;
+    sub.receive = null;
+    sub.released = null;
+  }
+
+  void notify_entity(Entity? entity) {
+    if (entity == null || entity.pending) return;
+    App? app = entity.app;
+    if (app == null) return;
+    entity.pending = true;
+    WeakEntity? handle = weak_entity(entity);
+    queue_entity_effect(app, () => {
+      Entity? source = upgrade_entity(handle);
+      if (source == null) return;
+      source.pending = false;
+      prune_entity_links(&source.observers);
+      deliver_entity(source, source.observers);
+    });
+  }
+}

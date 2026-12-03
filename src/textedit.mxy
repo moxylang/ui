@@ -1,0 +1,398 @@
+namespace ui {
+  struct TextChange {
+    string removed;
+    string inserted;
+    long at;
+    long cursor;
+    long anchor;
+    long next_cursor;
+    long next_anchor;
+    TextEditStyle before;
+    TextEditStyle after;
+  }
+
+  struct TextSelection { long from; long to; }
+
+  ref struct TextInput {
+    string value;
+    string marked;
+    long cursor;
+    long anchor;
+    float offset;
+    long marked_start;
+    long marked_end;
+    string history_value;
+    TextChange[] undo;
+    TextChange[] redo;
+    TextAreaLayout area;
+    TextEditStyle style;
+    bool rich;
+    TextSelection pointer_origin;
+    int pointer_unit;
+    bool addressed_mark;
+    TextSelection mark_target;
+    TextSelection mark_span;
+  }
+
+  struct TextDisplay {
+    string value;
+    long cursor;
+    long anchor;
+    long mark_start;
+    long mark_end;
+    TextFormatRange[] formats;
+  }
+
+  TextInput text_input(string value) {
+    string initial = value != null ? value : "";
+    return TextInput{
+      .value = initial, .history_value = initial, .cursor = initial.len, .anchor = initial.len,
+    };
+  }
+
+  static long first_byte(TextInput input) { return input.cursor < input.anchor ? input.cursor : input.anchor; }
+  static long last_byte(TextInput input) { return input.cursor > input.anchor ? input.cursor : input.anchor; }
+
+  static long text_position(string value, long offset) {
+    long length = value.len;
+    if (offset <= 0) return 0;
+    if (offset >= length) return length;
+    while (offset > 0 && ((unsigned char)value[offset] & 0xc0) == 0x80) offset--;
+    return offset;
+  }
+
+  static void sync_text(TextInput input) {
+    if (input.value == null) input.value = "";
+    if (input.history_value == input.value) return;
+    input.history_value = input.value;
+    input.undo = null;
+    input.redo = null;
+    input.marked = null;
+    input.style = TextEditStyle{};
+    input.cursor = text_position(input.value, input.cursor);
+    input.anchor = text_position(input.value, input.anchor);
+    input.pointer_unit = 0;
+  }
+
+  static bool has_mark(TextInput input) { return input.marked != null && input.marked.len > 0; }
+
+  static TextSelection composition_target(TextInput input) {
+    if (has_mark(input) && input.addressed_mark) return input.mark_target;
+    return TextSelection{ .from = first_byte(input), .to = last_byte(input) };
+  }
+
+  static void sync_input_method(Window window, string id, TextInput input) {
+#ifdef __APPLE__
+    if (window.token && focused(window, id))
+      mxp_ime_update(window.token, input.value, input.anchor, input.cursor, has_mark(input));
+#else
+    (void)window;
+    (void)id;
+    (void)input;
+#endif
+  }
+
+  static void sync_owner_input_method(Observer owner, string id, TextInput input) {
+    Window? window = owner.window;
+    if (window != null) sync_input_method(window, id, input);
+  }
+
+  static bool text_pointer(Event event) {
+    return !event.default_prevented && event.key == 1 &&
+      (event.kind == EventKind::Down || (event.kind == EventKind::Move && event.pointer_captured));
+  }
+
+  static int selection_unit(TextInput input, Event event) {
+    if (event.kind != EventKind::Down) return input.pointer_unit;
+    return event.modifiers & Shift ? 1 : event.click_count;
+  }
+
+  static long word_hit(string value, long caret, long line_start, long line_end, float x,
+    fn(long) -> float offset) {
+    if (line_start == line_end) return -1;
+    if (caret <= line_start) return caret;
+    long before = mxp_text_step(value, caret, -1);
+    if (caret == line_end) return before;
+    float left = offset(before), right = offset(caret);
+    return left < right ? (x < right && x >= left ? before : caret)
+      : (x > right && x <= left ? before : caret);
+  }
+
+  static TextSelection selection_at(string value, long caret, long word, int unit) {
+    TextSelection result = TextSelection{ .from = caret, .to = caret };
+    if (unit == 2 && word >= 0) mxp_word_at(value, word, &result.from, &result.to);
+    else if (unit >= 3) {
+      while (result.from > 0 && value[result.from - 1] != '\n') result.from--;
+      while (result.to < value.len && value[result.to] != '\n') result.to++;
+      if (result.to > result.from && result.to < value.len && value[result.to - 1] == '\r') result.to--;
+    }
+    return result;
+  }
+
+  static void select_pointer(TextInput input, Event event, long caret, long word, int unit) {
+    TextSelection range = selection_at(input.value, caret, word, unit);
+    input.style.typing_set = false;
+    if (event.kind == EventKind::Down) {
+      input.pointer_unit = unit;
+      input.pointer_origin = range;
+      if (!(event.modifiers & Shift)) input.anchor = range.from;
+      input.cursor = range.to;
+    } else if (unit <= 1) input.cursor = caret;
+    else if (range.from < input.pointer_origin.from) {
+      input.anchor = input.pointer_origin.to;
+      input.cursor = range.from;
+    } else {
+      input.anchor = input.pointer_origin.from;
+      input.cursor = range.to > input.pointer_origin.to ? range.to : input.pointer_origin.to;
+    }
+  }
+
+  static string text_splice(string value, long from, long to, string replacement) {
+    return value.slice(0, from) + replacement + value.slice(to, value.len);
+  }
+
+  static bool typing_format(TextInput input, long from, long to) {
+    return input.style.typing_set && input.cursor == input.anchor
+      && from == to && from == input.cursor && from == input.style.typing_at;
+  }
+
+  static TextFormat insertion_format(TextInput input, long from, long to) {
+    if (typing_format(input, from, to)) return input.style.typing;
+    return format_at(input.style.formats, from == to && from > 0 ? from - 1 : from);
+  }
+
+  static TextChange begin_text_change(TextInput input, long at, string removed, string inserted) {
+    return TextChange{
+      .removed = removed, .inserted = inserted, .at = at, .cursor = input.cursor,
+      .anchor = input.anchor, .before = input.style,
+    };
+  }
+
+  static void record_text_change(TextInput input, TextChange change) {
+    change.after = input.style;
+    change.next_cursor = input.cursor;
+    change.next_anchor = input.anchor;
+    if (input.undo.len >= 128) input.undo.remove(0);
+    input.undo.push(change);
+    input.redo = null;
+  }
+
+  static TextDisplay text_display(TextInput input) {
+    TextDisplay result = TextDisplay{
+      .value = input.value, .cursor = input.cursor, .anchor = input.anchor, .formats = input.style.formats,
+    };
+    if (has_mark(input)) {
+      TextSelection target = composition_target(input);
+      long from = target.from, to = target.to;
+      result.value = text_splice(input.value, from, to, input.marked);
+      if (input.rich) result.formats = splice_formats(input.style.formats, input.value.len, from, to,
+        input.marked.len, insertion_format(input, from, to));
+      result.anchor = from + input.marked_start;
+      result.cursor = from + input.marked_end;
+      result.mark_start = from + input.mark_span.from;
+      result.mark_end = from + input.mark_span.to;
+    }
+    return result;
+  }
+
+  static void replace_text(TextInput input, long from, long to, string replacement, bool multiline) {
+    string separator = multiline ? "\n" : " ";
+    string added = replacement != null
+      ? replacement.replace("\r\n", separator).replace("\n", separator).replace("\r", separator) : "";
+    string old = input.value.slice(from, to);
+    TextChange change;
+    if (old != added) {
+      change = begin_text_change(input, from, old, added);
+      if (input.rich) {
+        input.style.formats = splice_formats(input.style.formats, input.value.len, from, to,
+          added.len, insertion_format(input, from, to));
+        bool deleting_before_caret = !added.len && to == input.cursor && input.cursor == input.anchor;
+        input.style.typing_set = typing_format(input, from, to)
+          || (deleting_before_caret && input.style.typing_set && to == input.style.typing_at);
+        input.style.typing_at = from + added.len;
+      }
+      input.value = text_splice(input.value, from, to, added);
+      input.history_value = input.value;
+    }
+    input.cursor = from + added.len;
+    input.anchor = input.cursor;
+    input.marked = null;
+    if (old != added) record_text_change(input, change);
+  }
+
+  static void replace_selection(TextInput input, string replacement, bool multiline) {
+    sync_text(input);
+    TextSelection target = composition_target(input);
+    replace_text(input, target.from, target.to, replacement, multiline);
+  }
+
+  bool undo_text(TextInput? input) {
+    if (input == null) return false;
+    sync_text(input);
+    if (!input.undo.len || has_mark(input)) return false;
+    TextChange change = input.undo.pop();
+    if (change.inserted.len || change.removed.len) {
+      input.value = text_splice(input.value, change.at, change.at + change.inserted.len, change.removed);
+    }
+    input.history_value = input.value;
+    input.cursor = change.cursor;
+    input.anchor = change.anchor;
+    input.style = change.before;
+    input.redo.push(change);
+    return true;
+  }
+
+  bool redo_text(TextInput? input) {
+    if (input == null) return false;
+    sync_text(input);
+    if (!input.redo.len || has_mark(input)) return false;
+    TextChange change = input.redo.pop();
+    if (change.inserted.len || change.removed.len) {
+      input.value = text_splice(input.value, change.at, change.at + change.removed.len, change.inserted);
+    }
+    input.history_value = input.value;
+    input.cursor = change.next_cursor;
+    input.anchor = change.next_anchor;
+    input.style = change.after;
+    input.undo.push(change);
+    return true;
+  }
+
+  static bool edit_key(TextInput input, Event event, bool multiline) {
+    if (has_mark(input)) return false;
+    bool shift = (event.modifiers & Shift) != 0;
+    int primary = primary_modifier();
+    bool cmd = (event.modifiers & primary) != 0 && !(event.modifiers & Alt);
+    bool word = multiline && (primary == Command
+      ? (event.modifiers & Alt) != 0 && !(event.modifiers & Command) : cmd);
+    if (cmd) {
+      match event.key {
+        KeyA => {
+          input.style.typing_set = false;
+          input.anchor = 0;
+          input.cursor = input.value.len;
+          return true;
+        },
+        KeyB => { if (multiline && input.rich && !shift) return toggle_text_effect(input, Bold); },
+        KeyI => { if (multiline && input.rich && !shift) return toggle_text_effect(input, Italic); },
+        KeyU => { if (multiline && input.rich && !shift) return toggle_text_effect(input, Underline); },
+        KeyS => { if (multiline && input.rich && shift) return toggle_text_effect(input, Strike); },
+        KeyC => {
+          if (input.anchor != input.cursor) clipboard_write(input.value.slice(first_byte(input), last_byte(input)));
+          return true;
+        },
+        KeyX => {
+          if (input.anchor != input.cursor) {
+            clipboard_write(input.value.slice(first_byte(input), last_byte(input)));
+            replace_selection(input, "", multiline);
+          }
+          return true;
+        },
+        KeyV => {
+          string value = clipboard_read();
+          if (value != null) replace_selection(input, value, multiline);
+          return true;
+        },
+        KeyZ => {
+          if (shift) redo_text(input);
+          else undo_text(input);
+          return true;
+        },
+        KeyY => {
+          if (primary != Control) return false;
+          redo_text(input);
+          return true;
+        },
+        _ => { },
+      }
+    }
+    long next = input.cursor;
+    match event.key {
+      KeyLeft => {
+        if (word) next = mxp_text_word(input.value, next, -1);
+        else if (cmd) next = 0;
+        else if (!shift && input.cursor != input.anchor) next = first_byte(input);
+        else next = mxp_text_step(input.value, next, -1);
+      },
+      KeyRight => {
+        if (word) next = mxp_text_word(input.value, next, 1);
+        else if (cmd) next = input.value.len;
+        else if (!shift && input.cursor != input.anchor) next = last_byte(input);
+        else next = mxp_text_step(input.value, next, 1);
+      },
+      KeyHome => next = 0,
+      KeyEnd => next = input.value.len,
+      KeyBackspace => {
+        long from = first_byte(input);
+        if (input.anchor == input.cursor) {
+          if (word) from = mxp_text_word(input.value, next, -1);
+          else from = cmd ? 0 : mxp_text_step(input.value, next, -1);
+        }
+        replace_text(input, from, last_byte(input), "", multiline);
+        return true;
+      },
+      KeyDelete => {
+        long to = last_byte(input);
+        if (input.anchor == input.cursor) {
+          to = word ? mxp_text_word(input.value, next, 1) : mxp_text_step(input.value, next, 1);
+        }
+        replace_text(input, first_byte(input), to, "", multiline);
+        return true;
+      },
+      KeyReturn => {
+        if (!multiline || (event.modifiers & (Control | Command | Alt))) return false;
+        replace_selection(input, "\n", true);
+        return true;
+      },
+      _ => return false,
+    }
+    input.style.typing_set = false;
+    input.cursor = next;
+    if (!shift) input.anchor = next;
+    return true;
+  }
+
+  static bool text_edit_event(TextInput input, Event event, bool multiline) {
+    sync_text(input);
+    match event.kind {
+      EventKind::ReplaceText => {
+        replace_text(input, 0, input.value.len, event.text, multiline);
+        return true;
+      },
+      EventKind::SelectText => {
+        input.style.typing_set = false;
+        input.anchor = text_position(input.value, event.start);
+        input.cursor = text_position(input.value, event.end);
+        input.marked = null;
+        return true;
+      },
+      EventKind::EditText => {
+        long from = text_position(input.value, event.start);
+        long to = text_position(input.value, event.end);
+        replace_text(input, from < to ? from : to, from > to ? from : to, event.text, multiline);
+        return true;
+      },
+      EventKind::Text => { replace_selection(input, event.text, multiline); return true; },
+      EventKind::Mark => {
+        bool addressed = event.has_mark_edit && event.replace_start >= 0;
+        if (addressed && (event.replace_end < event.replace_start || event.replace_end > input.value.len))
+          return false;
+        input.marked = event.text;
+        input.marked_start = event.has_text_range ? text_position(event.text, event.start) : event.text.len;
+        input.marked_end = event.has_text_range ? text_position(event.text, event.end) : event.text.len;
+        input.addressed_mark = addressed;
+        input.mark_span = TextSelection{ .from = 0, .to = event.text.len };
+        if (event.has_mark_edit) {
+          if (addressed) input.mark_target = TextSelection{ .from = text_position(input.value, event.replace_start),
+            .to = text_position(input.value, event.replace_end) };
+          input.mark_span = TextSelection{ .from = text_position(event.text, event.mark_start),
+            .to = text_position(event.text, event.mark_end) };
+        }
+        return true;
+      },
+      EventKind::Key => return edit_key(input, event, multiline),
+      EventKind::Blur => { input.marked = null; input.pointer_unit = 0; return true; },
+      _ => return false,
+    }
+  }
+}

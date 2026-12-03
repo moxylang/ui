@@ -1,0 +1,141 @@
+#include <math.h>
+
+namespace ui {
+  enum BackgroundKind {
+    BackgroundUnset, BackgroundSolid, BackgroundLinear, BackgroundSlash, BackgroundChecker
+  }
+  enum GradientSpace { Srgb, Oklab }
+
+  struct ColorStop {
+    uint32_t color;
+    float position;
+  }
+
+  struct Background {
+    BackgroundKind kind;
+    GradientSpace color_space;
+    ColorStop first;
+    ColorStop second;
+    float angle;
+    float pattern_size;
+    float pattern_gap;
+  }
+
+  ColorStop color_stop(uint32_t color, float position) {
+    return ColorStop{ .color = color, .position = position };
+  }
+
+  Background solid_background(uint32_t color) {
+    return Background{ .kind = BackgroundKind::BackgroundSolid, .first = color_stop(color, 0) };
+  }
+
+  Background linear_gradient(float angle, ColorStop first, ColorStop second) {
+    return Background{ .kind = BackgroundKind::BackgroundLinear, .angle = angle, .first = first, .second = second };
+  }
+
+  Background pattern_slash(uint32_t color, float width, float gap) {
+    return Background{ .kind = BackgroundKind::BackgroundSlash, .first = color_stop(color, 0),
+      .pattern_size = width, .pattern_gap = gap };
+  }
+
+  Background checkerboard(uint32_t color, float size) {
+    return Background{ .kind = BackgroundKind::BackgroundChecker, .first = color_stop(color, 0),
+      .pattern_size = size };
+  }
+
+  // matches MxShapePaint and ShapePaint in the native renderers
+  struct FillVector { float x; float y; float z; float w; }
+  struct NativeShapePaint {
+    Bounds rect;
+    Bounds clip;
+    FillVector first;
+    FillVector second;
+    FillVector values;
+    FillVector stroke;
+    float radius;
+    float border;
+    int mode;
+  }
+
+  static FillVector shape_color(uint32_t rgba, float opacity) {
+    return FillVector{ .x = ((rgba >> 24) & 255) / 255.0f, .y = ((rgba >> 16) & 255) / 255.0f,
+      .z = ((rgba >> 8) & 255) / 255.0f, .w = (rgba & 255) / 255.0f * opacity };
+  }
+
+  static float srgb_linear(float channel) {
+    return channel <= 0.04045f ? channel / 12.92f : powf((channel + 0.055f) / 1.055f, 2.4f);
+  }
+
+  static FillVector shape_oklab(FillVector color, WindowColorSpace color_space) {
+    float r = srgb_linear(color.x), g = srgb_linear(color.y), b = srgb_linear(color.z);
+    if (color_space == WindowColorSpace::DisplayP3) {
+      // Oklab's RGB conversion starts in linear sRGB, including out-of-gamut values.
+      float red = 1.22494018f * r - 0.22494018f * g;
+      float green = -0.04205695f * r + 1.04205695f * g;
+      b = -0.01963755f * r - 0.07863605f * g + 1.09827360f * b;
+      r = red;
+      g = green;
+    }
+    float l = cbrtf(0.4122214708f * r + 0.5363325363f * g + 0.0514459929f * b);
+    float m = cbrtf(0.2119034982f * r + 0.6806995451f * g + 0.1073969566f * b);
+    float s = cbrtf(0.0883024619f * r + 0.2817188376f * g + 0.6299787005f * b);
+    return FillVector{
+      .x = 0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s,
+      .y = 1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s,
+      .z = 0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s, .w = color.w,
+    };
+  }
+
+  static FillVector gradient_values(Bounds rect, Background fill) {
+    float angle = isfinite(fill.angle) ? fmodf(fill.angle, 360) : 0;
+    float radians = angle * 0.017453292519943295f;
+    float x = sinf(radians), y = -cosf(radians);
+    if (fabsf(x) < 0.000001f) x = 0;
+    if (fabsf(y) < 0.000001f) y = 0;
+    float width = max(rect.w, 0.001f), height = max(rect.h, 0.001f);
+    float longest = max(width, height);
+    // pull the direction into the bounds' aspect ratio before placing the stops
+    x *= width / longest;
+    y *= height / longest;
+    float length = hypotf(x, y) * (fabsf(x) > fabsf(y) ? width : height);
+    if (!isfinite(length) || length <= 0) length = 1;
+    float first = isfinite(fill.first.position) ? clamp(fill.first.position, 0, 1) : 0;
+    float second = isfinite(fill.second.position) ? clamp(fill.second.position, first, 1) : 1;
+    return FillVector{ .x = x / length, .y = y / length, .z = first, .w = second };
+  }
+
+  static NativeShapePaint shape_paint(Canvas canvas, Bounds rect, Paint paint) {
+    Background fill = paint.background;
+    NativeShapePaint shape = NativeShapePaint{ .rect = rect, .clip = canvas.clip,
+      .first = shape_color(fill.first.color, canvas.opacity),
+      .stroke = shape_color(paint.stroke, canvas.opacity),
+      .radius = paint.radius, .border = max(0, paint.border) };
+    if (fill.kind == BackgroundKind::BackgroundUnset) {
+      shape.first = shape_color(paint.fill, canvas.opacity);
+      shape.second = shape_color(paint.gradient ? paint.end : paint.fill, canvas.opacity);
+      shape.mode = paint.axis == Gradient::Horizontal;
+      return shape;
+    }
+    shape.second = shape.first;
+    if (fill.kind == BackgroundKind::BackgroundLinear) {
+      shape.values = gradient_values(rect, fill);
+      shape.second = shape_color(fill.second.color, canvas.opacity);
+      shape.mode = 2;
+      if (fill.color_space == GradientSpace::Oklab) {
+        shape.first = shape_oklab(shape.first, canvas.color_space);
+        shape.second = shape_oklab(shape.second, canvas.color_space);
+        shape.mode = 3;
+      }
+    } else if (fill.kind == BackgroundKind::BackgroundSlash && isfinite(fill.pattern_size) &&
+        isfinite(fill.pattern_gap) && fill.pattern_size > 0 && fill.pattern_gap > 0) {
+      shape.mode = 4;
+      float width = max(fill.pattern_size, 0.01f);
+      shape.values = FillVector{ .x = width, .y = width + max(fill.pattern_gap, 0.01f) };
+    } else if (fill.kind == BackgroundKind::BackgroundChecker && isfinite(fill.pattern_size) &&
+        fill.pattern_size > 0) {
+      shape.mode = 5;
+      shape.values.x = max(fill.pattern_size, 0.01f);
+    }
+    return shape;
+  }
+}

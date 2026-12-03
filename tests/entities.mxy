@@ -1,0 +1,273 @@
+#include "ui.mxy"
+using ui;
+
+ref struct Probe {
+  string trace;
+  int value;
+  EntitySubscription? later;
+  Entity? owned;
+  int renders;
+  bool alternate;
+}
+
+static void updates() {
+  App app = App{};
+  Entity first = new_entity(app)!;
+  Entity second = new_entity(app)!;
+  assert(entity_id(first) > 0 && entity_id(second) > entity_id(first));
+  Probe probe = Probe{ .trace = "" };
+  EntitySubscription a = observe_entity(first, (Entity current) => {
+    assert(!current.updating && probe.value == 3);
+    probe.trace += "a";
+    unsubscribe_entity(probe.later);
+  })!;
+  probe.later = observe_entity(first, (Entity current) => {
+    assert(current != null);
+    probe.trace += "obsolete";
+  });
+  EntitySubscription b = observe_entity(second, (Entity current) => {
+    assert(!current.updating);
+    probe.trace += "b";
+  })!;
+  assert(a != null && b != null);
+  batch_entities(app, () => {
+    assert(update_entity(first, (Entity source) => {
+      probe.value = 1;
+      assert(!update_entity(source, (Entity nested) => { assert(nested == null); }));
+      notify_entity(source);
+      assert(update_entity(second, (Entity next) => {
+        probe.value = 2;
+        notify_entity(next);
+      }));
+      assert(probe.trace == "");
+    }));
+    assert(update_entity(first, (Entity source) => {
+      probe.value++;
+      notify_entity(source);
+    }));
+    assert(probe.trace == "");
+  });
+  assert(probe.trace == "ab" && probe.value == 3);
+
+  Entity host = new_entity(app)!;
+  observe_entity(host, (Entity current) => { assert(current == null); });
+  notify_entity(host);
+  assert(host.observers.len == 0);
+
+  probe.owned = new_entity(app);
+  WeakEntity weak = weak_entity(probe.owned)!;
+  EntitySubscription ignored = observe_entity(probe.owned, (Entity current) => { assert(current == null); })!;
+  assert(ignored != null && upgrade_entity(weak) == probe.owned);
+  batch_entities(app, () => {
+    notify_entity(probe.owned);
+    probe.owned = null;
+  });
+  assert(upgrade_entity(weak) == null && weak.id > entity_id(second));
+
+  App? discarded = App{};
+  Entity orphan = new_entity(discarded)!;
+  WeakEntity inactive = weak_entity(orphan)!;
+  discarded = null;
+  assert(upgrade_entity(inactive) == null);
+  assert(!update_entity(orphan, (Entity source) => { assert(source == null); }));
+}
+
+struct Message { string label; int[] values; }
+ref struct Inbox { Message current; EntityTopic topic; }
+
+static void publish(Inbox inbox, Message message) {
+  emit_entity(inbox.topic, (fn() deliver) => {
+    Message previous = inbox.current;
+    inbox.current = message;
+    defer inbox.current = previous;
+    deliver();
+    deliver();
+  });
+}
+
+static void events() {
+  App app = App{};
+  Entity entity = new_entity(app)!;
+  Inbox inbox = Inbox{ .topic = entity_topic(entity)! };
+  Probe probe = Probe{ .trace = "" };
+  EntitySubscription subscription = subscribe_entity(inbox.topic, (Entity source) => {
+    assert(source != null);
+    Message event = inbox.current;
+    probe.trace += "\(event.label) \(event.values[0]); ";
+    if (event.label == "first") {
+      publish(inbox, Message{ .label = "nested", .values = [3] });
+      assert(inbox.current.label == "first");
+    }
+  })!;
+  assert(subscription != null);
+  batch_entities(app, () => {
+    publish(inbox, Message{ .label = "first", .values = [1] });
+    publish(inbox, Message{ .label = "second", .values = [2] });
+    assert(probe.trace == "");
+  });
+  assert(probe.trace == "first 1; second 2; nested 3; " && inbox.current.label == null);
+  batch_entities(app, () => {
+    publish(inbox, Message{ .label = "dropped", .values = [4] });
+    unsubscribe_entity(subscription);
+  });
+  assert(probe.trace == "first 1; second 2; nested 3; ");
+}
+
+ref struct ReleaseProbe {
+  string trace;
+  Entity? head;
+  Entity? tail;
+  WeakEntity? handle;
+  EntitySubscription? cancelled;
+  EntitySubscription? added;
+}
+
+static void releases() {
+  App app = App{};
+  ReleaseProbe probe = ReleaseProbe{
+    .trace = "", .head = new_entity(app)!, .tail = new_entity(app)!,
+  };
+  uint64_t head = entity_id(probe.head);
+  uint64_t tail = entity_id(probe.tail);
+  probe.handle = weak_entity(probe.head);
+  Entity live = new_entity(app)!;
+  EntitySubscription observer = observe_entity(live, (Entity source) => {
+    assert(source != null);
+    probe.trace += "notify ";
+  })!;
+  EntitySubscription expired = observe_entity(probe.head, (Entity source) => {
+    assert(source == null);
+  })!;
+  EntitySubscription later = on_entity_release(probe.tail, (App current, uint64_t id) => {
+    assert(current == app && id == tail);
+    probe.trace += "tail ";
+  })!;
+  EntitySubscription first = on_entity_release(probe.head, (App current, uint64_t id) => {
+    assert(current == app && id == head && upgrade_entity(probe.handle) == null);
+    probe.trace += "head ";
+    unsubscribe_entity(probe.cancelled);
+    probe.tail = null;
+    Entity added = new_entity(current)!;
+    uint64_t added_id = entity_id(added);
+    probe.added = on_entity_release(added, (App owner, uint64_t released) => {
+      assert(owner == app && released == added_id);
+      probe.trace += "added ";
+    });
+    batch_entities(current, () => {
+      notify_entity(live);
+      assert(probe.trace == "head ");
+    });
+  })!;
+  probe.cancelled = on_entity_release(probe.head, (App current, uint64_t id) => {
+    assert(current == null && id == 0);
+  });
+  assert(observer != null && expired != null && first != null && later != null);
+  Entity unused = new_entity(app)!;
+  on_entity_release(unused, (App current, uint64_t id) => { assert(current == null && id == 0); });
+  batch_entities(app, () => { assert(probe.trace == ""); });
+  assert(app.entity_releases.len == 2);
+  batch_entities(app, () => {
+    batch_entities(app, () => {
+      notify_entity(probe.head);
+      probe.head = null;
+      notify_entity(live);
+    });
+    assert(probe.trace == "");
+  });
+  assert(probe.trace == "head tail added notify ");
+  assert(app.entity_releases.len == 0 && first.released == null && later.released == null);
+  batch_entities(app, () => {});
+  assert(probe.trace == "head tail added notify ");
+}
+
+static Window session_window(App app, ReleaseProbe probe) {
+  Entity source = new_entity(app)!;
+  probe.handle = weak_entity(source);
+  probe.added = on_entity_release(source, (App current, uint64_t id) => {
+    assert(current == app && id == probe.handle!.id && upgrade_entity(probe.handle) == null);
+    probe.trace = "closed";
+  });
+  return test_app_window(app, 80, 80, (Window window) => {
+    (void)window;
+    read_entity(source);
+    return div();
+  })!;
+}
+
+static void window_release() {
+  App app = App{};
+  ReleaseProbe probe = ReleaseProbe{};
+  Window window = session_window(app, probe);
+  assert(window != null && upgrade_entity(probe.handle) != null);
+  close_window(window);
+  assert(window.closed && probe.trace == "closed");
+}
+
+static void dependencies() {
+  App app = App{};
+  App other = App{};
+  Entity first = new_entity(app)!;
+  Entity second = new_entity(app)!;
+  Entity foreign = new_entity(other)!;
+  Probe probe = Probe{};
+  Window left = test_app_window(app, 80, 80, (Window window) => {
+    (void)window;
+    probe.renders++;
+    read_entity(probe.alternate ? second : first);
+    read_entity(foreign);
+    return div();
+  })!;
+  Window right = test_app_window(app, 80, 80, (Window window) => {
+    (void)window;
+    read_entity(first);
+    return canvas((Canvas frame) => {
+      (void)frame.opacity;
+      read_entity(second);
+    });
+  })!;
+  assert(probe.renders == 1 && !left.dirty && !right.dirty);
+  notify_entity(foreign);
+  assert(!left.dirty && !right.dirty);
+  notify_entity(first);
+  assert(left.dirty && right.dirty);
+  test_refresh(left);
+  test_refresh(right);
+  ui::paint_window(right, null);
+  assert(probe.renders == 2 && !left.dirty && !right.dirty);
+
+  probe.alternate = true;
+  invalidate(left);
+  test_refresh(left);
+  notify_entity(first);
+  assert(!left.dirty && right.dirty);
+  test_refresh(right);
+  notify_entity(second);
+  assert(left.dirty && right.dirty);
+  test_refresh(left);
+  test_refresh(right);
+
+  EntitySubscription kept = observe_entity(second, (Entity source) => {
+    assert(source != null);
+    probe.value++;
+  })!;
+  keep_entity_subscription(left, kept);
+  close_window(left);
+  notify_entity(second);
+  assert(left.closed && !left.dirty && right.dirty && probe.value == 0);
+
+  Window halted = test_app_window(app, 80, 80, (Window window) => {
+    read_entity(first);
+    close_window(window);
+    return div();
+  })!;
+  notify_entity(first);
+  assert(halted.closed && halted.root == null && !halted.dirty);
+}
+
+void main() {
+  updates();
+  events();
+  releases();
+  window_release();
+  dependencies();
+}

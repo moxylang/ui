@@ -1,0 +1,699 @@
+namespace ui {
+  struct WindowOptions {
+    string title;
+    float width;
+    float height;
+    float min_width;
+    float min_height;
+    WindowPlacement placement;
+    WindowMode mode;
+    bool initially_hidden;
+    bool initially_unfocused;
+    bool fixed_size;
+    WindowBackground background;
+    bool client_titlebar;
+    WindowColorSpace color_space;
+  }
+
+  struct ClickSequence {
+    Point at;
+    double time;
+    int button;
+    int count;
+  }
+
+  ref struct Window {
+    int id;
+    int token;
+    weak App app;
+    fn(Window) -> Element view;
+    Element root;
+    Element scene_root;
+    WindowPrompt? prompt;
+    string title;
+    Signal? title_signal;
+    float min_width;
+    float min_height;
+    bool fixed_size;
+    WindowBackground background;
+    bool client_titlebar;
+    WindowColorSpace color_space;
+    Bounds surface;
+    Bounds viewport;
+    int chrome_flags;
+    string hovered;
+    TooltipRequest? tooltip;
+    Point tooltip_pointer;
+    bool tooltip_tracking;
+    string pressed;
+    string scrollbar_hover;
+    bool scrollbar_hover_horizontal;
+    ScrollbarDrag scrollbar_drag;
+    string focused;
+    string requested_focus;
+    bool focus_pending;
+    bool changing_focus;
+    string drop_hovered;
+    string drag_item;
+    string drag_text;
+    string drag_file;
+    Point drag_origin;
+    Point drag_at;
+    bool dragging;
+    bool active;
+    uint64_t activation_stamp;
+    uint64_t stack_stamp;
+    bool reported_activation;
+    Signal? activation_signal;
+    bool visible;
+    bool closed;
+    bool checking_close;
+    fn(Window) -> bool should_close;
+    bool dirty;
+    bool composing;
+    double time;
+    bool manual_frames;
+    bool reduced_motion;
+    bool layout_animation;
+    bool paint_animation;
+    bool frame_animation;
+    double layout_animation_due;
+    double animation_due;
+    double animation_timer_due;
+    int animation_timer;
+    bool visibility_pending;
+    Signal? visibility_signal;
+    Display observed_display;
+    uint64_t headless_display;
+    Signal? display_signal;
+    int display_task;
+    WindowGeometry observed_geometry;
+    WindowMode observed_mode;
+    Signal? bounds_signal;
+    int bounds_task;
+    map[string, AnimationClock] animation_clocks;
+    map[string, float] scrolls;
+    map[string, Point] scroll_positions;
+    DeferredDraw[] deferred_draws;
+    map[int, fn()] shortcuts;
+    KeyboardModifiers keyboard_modifiers;
+    KeyBinding[] key_bindings;
+    BufferedKey[] pending_keys;
+    uint64_t keymap_revision;
+    int key_timer;
+    int path_prompt;
+    int image_timer;
+    int image_epoch;
+    double image_due;
+    map[ImageKey, ImageClock] image_clocks;
+    map[string, bool] image_waiting;
+    map[uint64_t, bool] svg_waiting;
+    map[string, bool] image_view_waiting;
+    FrameCallback[] frame_callbacks;
+    Action[] pending_dock_actions;
+    Subscription[] subscriptions;
+    EntitySubscription[] entity_subscriptions;
+    map[uint64_t, EntityWatch] entity_watches;
+    ClickSequence clicks;
+    ClickSequence titlebar_clicks;
+    map[int, int] button_presses;
+    Cursor cursor;
+    bool cursor_hidden;
+    bool cursor_keyboard_input;
+    bool pointer_inside;
+    Point pointer_at;
+  }
+
+  ref struct App {
+    HeadlessRuntime? headless;
+    Window[] windows;
+    weak Window active_window;
+    int reported_active_window;
+    Signal? activation_signal;
+    int activation_task;
+    WindowCloseSubscription[] close_observers;
+    QuitMode quit_mode;
+    bool loop_started;
+    bool quit_requested;
+    double animation_epoch;
+    bool reduced_motion;
+    TextRenderingMode text_rendering;
+    KeyBinding[] key_bindings;
+    KeyBinding[] configured_keys;
+    uint64_t keymap_revision;
+    KeyboardLayout keyboard_layout;
+    KeyboardLayout reported_keyboard_layout;
+    Signal? keyboard_layout_signal;
+    int keyboard_layout_task;
+    TestKeyEquivalent[] test_key_equivalents;
+    map[string, ActionDefinition] actions;
+    Menu[] menus;
+    Action[] native_menu_actions;
+    uint64_t menu_revision;
+    MenuItem[] dock_menu;
+    Action[] dock_actions;
+    uint64_t dock_revision;
+    map[int, PathPrompt] path_prompts;
+    ImageClipboardRequest? image_clipboard;
+    Display[] display_list;
+    Signal? display_signal;
+    int display_task;
+    WindowAppearance platform_appearance;
+    WindowAppearance appearance;
+    WindowAppearance reported_appearance;
+    AppearanceMode appearance_mode;
+    Signal? appearance_signal;
+    int appearance_task;
+    PowerMode power;
+    PowerMode reported_power;
+    Signal? power_signal;
+    int power_task;
+    SystemSleepStatus sleep_status;
+    Signal? sleep_status_signal;
+    Signal? sleep_signal;
+    Signal? wake_signal;
+    map[int, IdleSleepRequest] idle_sleep_requests;
+    IdleSleepLink[] idle_sleep_guards;
+    int serial;
+    uint64_t entity_serial;
+    int entity_depth;
+    bool entity_draining;
+    bool stopping;
+    bool work_notifications;
+    CursorHideMode cursor_hide_mode;
+    EntityEffect[] entity_effects;
+    map[uint64_t, EntityRelease] entity_releases;
+  }
+
+  static App? running;
+
+  // the headless runtime of the running app, or null outside headless runs
+  static HeadlessRuntime? running_headless() {
+    App? app = running;
+    return app != null ? app.headless : null;
+  }
+
+  static bool headless_running() { return running_headless() != null; }
+
+  int window_id(Window? window) { return window != null ? window.id : 0; }
+
+  string window_title(Window? window) { return window != null && !window.closed ? window.title : null; }
+
+  Signal? window_title_changes(Window? window) {
+    if (window == null || window.closed) return null;
+    if (window.title_signal == null) window.title_signal = signal();
+    return window.title_signal;
+  }
+
+  bool set_window_title(Window? window, string title) {
+    if (window == null || window.closed || title == null) return false;
+    for (long at = 0; at < title.len;) {
+      int width = utf8_width(title, at);
+      if (width == 0 || title[at] == 0) return false;
+      at += width;
+    }
+    if (window.title == title) return true;
+    if (window.token != 0 && !mxp_set_window_title(window.token, title)) return false;
+    window.title = title;
+    invalidate(window);
+    emit(window.title_signal);
+    return true;
+  }
+
+  bool reduce_motion(App? app) { return app != null && app.reduced_motion; }
+
+  static void anchor_offscreen_editor(Window window, Element row, Bounds clip) {
+    if (window.token == 0 || !window.active) return;
+    Element? editor = by_id(row, window.focused);
+    if (editor == null || !editor_focus(editor)) return;
+    Bounds view = clip.w > 0 && clip.h > 0 ? clip : window.viewport;
+    float height = min(18, view.h);
+    float x = clamp(editor.bounds.x, view.x, view.x + max(0, view.w - 1));
+    float y = clamp(editor.bounds.y, view.y, view.y + view.h - height);
+    mxp_ime_anchor(window.token, x, y, height, editor.access.value,
+      editor.access.anchor, editor.access.caret);
+  }
+
+  static void paint_element(Window window, Canvas parent, Element? e, AnimationWake *wake) {
+    if (e == null || e.anchor_hidden || e.style.opacity <= 0) return;
+    if (e.focus_only) {
+      anchor_offscreen_editor(window, e, parent.clip);
+      return;
+    }
+    if (parent.clip.w <= 0 || parent.clip.h <= 0) return;
+    Canvas canvas = parent;
+    canvas.bounds = e.bounds;
+    canvas.clip = e.clip;
+    canvas.element_id = e.id;
+    canvas.opacity *= clamp(e.style.opacity, 0, 1);
+    paint_quad(canvas, e.bounds, e.style.paint);
+    if (e.style.overflow != Overflow::Visible) canvas.clip = intersect(canvas.clip, e.bounds);
+    if (e.text != null || e.spans.len > 0) {
+      Bounds inside = inset_bounds(e.bounds, e.style.padding);
+      Canvas text_canvas = canvas;
+      text_canvas.clip = intersect(canvas.clip, inside);
+      if (e.spans.len > 0) {
+        paint_rich(text_canvas, e.spans, inside.x, inside.y);
+      } else if (e.wrap_text) {
+        float y = inside.y;
+        for line in e.text_lines {
+          paint_directed_text(text_canvas, line.text, inside.x, y, e.text_size, e.font,
+            e.text_color, line.direction);
+          y += line.height;
+        }
+      } else {
+        paint_directed_text(text_canvas, e.text, inside.x, inside.y, e.text_size, e.font,
+          e.text_color, e.text_direction);
+      }
+    }
+    if (e.draw != null) e.draw(canvas);
+    draw_animation(e.animation, canvas, wake);
+    for item in e.children {
+      if (!item.deferred) paint_element(window, canvas, item, wake);
+    }
+    if (e.scroll_limits.x > 0) paint_scrollbar(window, canvas, e, true);
+    if (e.scroll_limits.y > 0) paint_scrollbar(window, canvas, e, false);
+  }
+
+  static Window? find_window(int token) {
+    App? app = running;
+    if (token != 0 && app != null) {
+      for window in app.windows {
+        if (window.token == token) return window;
+      }
+    }
+    return null;
+  }
+
+  static void refresh(Window window, float width, float height, double time) {
+    App? app = window.app;
+    bool reduced = reduce_motion(app);
+    bool animation_frame = time > window.time && (window.layout_animation ||
+      (window.layout_animation_due > 0 && time >= window.layout_animation_due));
+    window.time = time;
+    Bounds surface = bounds(0, 0, width, height);
+    Insets insets = {0};
+    int chrome_flags = window_chrome(window, &insets);
+    Bounds viewport = inset_bounds(surface, insets);
+    bool resized = !same_bounds(window.surface, surface) || !same_bounds(window.viewport, viewport);
+    if (window.dirty || animation_frame || tooltip_due(window, time) || reduced != window.reduced_motion ||
+        resized || window.chrome_flags != chrome_flags) {
+      begin_entities(app);
+      defer finish_entities(app);
+      window.dirty = false;
+      window.reduced_motion = reduced;
+      window.surface = surface;
+      window.viewport = viewport;
+      window.chrome_flags = chrome_flags;
+      if (resized) schedule_window_bounds(window);
+      EntityReads? previous = collecting_entities;
+      EntityReads reads = EntityReads{ .window = window };
+      collecting_entities = reads;
+      window.image_view_waiting = null;
+      Element tree = window.view(window);
+      AnimationPass animations = AnimationPass{ .time = time,
+        .epoch = app != null ? app.animation_epoch : 0, .reduced = reduced,
+        .previous = window.animation_clocks,
+      };
+      if (!window.closed) mount_animations(tree, &animations);
+      ScrollPositions scrolls = ScrollPositions{ .legacy = window.scrolls, .axes = window.scroll_positions };
+      if (!window.closed) layout_frame(tree, window.viewport, scrolls, &animations);
+      if (!window.closed) {
+        if (chrome_flags & ClientChrome) tree = decorate_window(window, tree);
+        window.scene_root = tree;
+        window.deferred_draws = deferred_draws(tree);
+        tree = mount_tooltip(window, tree, scrolls);
+      }
+      end_reads(window, previous, reads, ViewRead);
+      if (window.closed) return;
+      window.animation_clocks = animations.clocks;
+      window.layout_animation = animations.layout.frame;
+      window.layout_animation_due = animations.layout.due;
+      WindowPrompt? prompt = window.prompt;
+      if (prompt != null) {
+        tree = render_prompt(window, prompt);
+        layout_frame(tree, window.viewport, scrolls, null);
+      }
+      sync_scrollbar(window, tree);
+      sync_focus(window, tree);
+      if (window.closed) return;
+      if (window.pointer_inside) update_cursor(window, window_hit_path(window, window.pointer_at));
+      if (window.token != 0) publish_accessibility(window, window.root);
+      deliver_dock_actions(window);
+    }
+  }
+
+  static void cancel_animation_wake(Window window) {
+    if (window.animation_timer != 0) cancel_task(window.animation_timer);
+    window.animation_due = 0;
+    window.animation_timer = 0;
+  }
+
+  static void schedule_animation_wake(Window window, double due) {
+    if (window.closed || !window.visible || due <= 0 || window.frame_animation) {
+      cancel_animation_wake(window);
+      return;
+    }
+    window.animation_due = due;
+    if (!window.token) return;
+    if (window.animation_timer != 0) {
+      if (window.animation_timer_due <= due) return;
+      cancel_task(window.animation_timer);
+    }
+    Observer target = Observer{ .window = window };
+    window.animation_timer_due = due;
+    window.animation_timer = after(fmax(0.000001, due - mxp_now()), () => {
+      Window? live = target.window;
+      if (live == null || live.closed) return;
+      live.animation_timer = 0;
+      // other paints may have moved the deadline while this timer was pending
+      if (live.animation_due > mxp_now()) schedule_animation_wake(live, live.animation_due);
+      else mxp_redraw(live.token);
+    });
+  }
+
+  static void sync_animation(Window window) {
+    bool active = window.visible &&
+      (window.manual_frames || window.layout_animation || window.paint_animation);
+    if (window.frame_animation == active || window.closed) return;
+    window.frame_animation = active;
+    if (active) cancel_animation_wake(window);
+    if (window.token != 0) mxp_animate(window.token, active);
+  }
+
+  static void paint_window(Window window, void *native) {
+    if (window.closed) return;
+    App? app = window.app;
+    begin_entities(app);
+    defer finish_entities(app);
+    EntityReads? previous = collecting_entities;
+    EntityReads reads = EntityReads{ .window = window };
+    collecting_entities = reads;
+    defer end_reads(window, previous, reads, PaintRead);
+    ImagePass images = ImagePass{ .previous = window.image_clocks,
+      .active = window.active && window.token != 0 && !window.reduced_motion,
+      .decode_in_background = window.token != 0 && app != null && app.work_notifications,
+      .epoch = window.image_epoch,
+    };
+    Canvas canvas = Canvas{
+      .native = native, .bounds = window.surface, .clip = window.surface,
+      .opacity = 1, .time = window.time, .reduced_motion = window.reduced_motion,
+      .color_space = window.color_space, .images = &images
+    };
+    mxp_text_rendering(native, (int)window_text_rendering_mode(window));
+    AnimationWake wake = {0};
+    if (window.scene_root != null && !window.scene_root.deferred)
+      paint_element(window, canvas, window.scene_root, &wake);
+    for draw in window.deferred_draws {
+      Canvas layer = canvas;
+      layer.opacity = draw.opacity;
+      paint_element(window, layer, draw.element, &wake);
+    }
+    if (window.prompt != null && window.root != null && window.root != window.scene_root)
+      paint_element(window, canvas, window.root, &wake);
+    else paint_tooltip(window, canvas, &wake);
+    paint_drag(window, canvas);
+    finish_images(window, &images);
+    window.paint_animation = wake.frame;
+    sync_animation(window);
+    merge_animation_wake(&wake, AnimationWake{ .due = window.layout_animation_due });
+    schedule_animation_wake(window, wake.due);
+  }
+
+  static void draw_window(int token, void *native, float width, float height, double time) {
+    Window? window = find_window(token);
+    if (window == null || window.closed || !window.visible) return;
+    run_frame_callbacks(window, time);
+    if (window.closed) return;
+    refresh(window, width, height, time);
+    paint_window(window, native);
+  }
+
+  static int event_window(int token, int kind, float x, float y, float dx, float dy,
+    int key, int modifiers, const char *text);
+  static int access_window(int token, const char *key, int command, const char *value,
+    long start, long end);
+
+  Window? open_window(App? app, WindowOptions options, fn(Window) -> Element view) {
+    if (app == null || app != running || app.stopping || app.quit_requested || view == null ||
+        !valid_window_background(options.background) ||
+        !supports_window_color_space(app, options.color_space) ||
+        (options.client_titlebar && !supports_client_titlebar(app)))
+      return null;
+    float width = options.width > 0 ? options.width : 900;
+    float height = options.height > 0 ? options.height : 640;
+    if (options.fixed_size) {
+      width = max(width, options.min_width);
+      height = max(height, options.min_height);
+    }
+    int id = ++app.serial;
+    Window window = Window{
+      .id = id, .token = app.headless == null ? id : 0, .app = app, .view = view,
+      .title = options.title != null ? options.title : "Moxy UI",
+      .min_width = options.min_width, .min_height = options.min_height,
+      .fixed_size = options.fixed_size,
+      .background = options.background,
+      .client_titlebar = options.client_titlebar,
+      .color_space = options.color_space,
+      .scrolls = {}, .scroll_positions = {}, .shortcuts = {}, .dirty = true
+    };
+    app.windows.push(window);
+    HeadlessRuntime? host = app.headless;
+    if (host != null) {
+      window.headless_display = display_by_id(host.displays, options.placement.display_id).id;
+      width = max(width, window.min_width);
+      height = max(height, window.min_height);
+      float surface_height = headless_surface_height(window, height);
+      if (options.initially_hidden) {
+        window.surface = bounds(0, 0, width, surface_height);
+        window.viewport = bounds(0, surface_height - height, width, height);
+        return window;
+      }
+      window.visible = true;
+      if (options.initially_unfocused) raise_headless(window);
+      else activate_headless(window);
+      if (!window.closed) refresh(window, width, surface_height, host.time);
+      return window;
+    }
+    NativeWindowPlacement placement = NativeWindowPlacement{ .display_id = options.placement.display_id,
+      .origin = options.placement.origin, .has_origin = options.placement.has_origin ? 1 : 0,
+      .mode = (int)options.mode, .initially_hidden = options.initially_hidden ? 1 : 0,
+      .initially_unfocused = options.initially_unfocused ? 1 : 0,
+      .fixed_size = options.fixed_size ? 1 : 0, .background = (int)options.background,
+      .client_titlebar = options.client_titlebar ? 1 : 0, .color_space = (int)options.color_space };
+    if (!mxp_open_placed(window.token, window.title, width, height, options.min_width, options.min_height,
+                        &placement, draw_window, event_window, access_window)) {
+      app.windows.pop();
+      close_window_state(window);
+      return null;
+    }
+    return window;
+  }
+
+  void invalidate(Window? window) {
+    if (window == null || window.closed) return;
+    window.dirty = true;
+    if (window.token != 0) mxp_redraw(window.token);
+  }
+
+  void set_reduce_motion(App? app, bool reduced) {
+    if (app == null || app.reduced_motion == reduced) return;
+    app.reduced_motion = reduced;
+    for window in app.windows {
+      if (reduced) {
+        cancel_animation_wake(window);
+        cancel_images(window);
+      }
+      invalidate(window);
+    }
+  }
+
+  void animate(Window? window, bool active) {
+    if (window == null || window.closed) return;
+    window.manual_frames = active;
+    sync_animation(window);
+  }
+
+  static void close_window_state(Window window) {
+    window.closed = true;
+    window.title_signal = null;
+    cancel_window_background(window);
+    window.visible = false;
+    window.active = false;
+    window.activation_signal = null;
+    window.visibility_signal = null;
+    window.display_signal = null;
+    if (window.display_task != 0) cancel_task(window.display_task);
+    window.display_task = 0;
+    window.observed_display = Display{};
+    if (window.bounds_task != 0) cancel_task(window.bounds_task);
+    window.bounds_task = 0;
+    window.bounds_signal = null;
+    window.pressed = null;
+    window.button_presses = null;
+    window.hovered = null;
+    stop_tooltip(window);
+    clear_drag(window);
+    window.scrollbar_hover = null;
+    window.scrollbar_drag = ScrollbarDrag{};
+    window.focused = null;
+    window.focus_pending = false;
+    window.requested_focus = null;
+    window.should_close = null;
+    cancel_animation_wake(window);
+    cancel_path_prompt(window);
+    cancel_image_clipboard(window);
+    cancel_images(window);
+    window.image_clocks = null;
+    window.animation_clocks = null;
+    window.frame_callbacks = null;
+    window.pending_dock_actions = null;
+    window.root = null;
+    window.scene_root = null;
+    window.prompt = null;
+    window.image_waiting = null;
+    window.svg_waiting = null;
+    window.image_view_waiting = null;
+    window.deferred_draws = null;
+    window.view = null;
+    window.shortcuts = null;
+    window.key_bindings = null;
+    clear_keys(window, false);
+    clear_entity_reads(window);
+    for subscription in window.subscriptions { unobserve(subscription); }
+    window.subscriptions = null;
+  }
+
+  void close_window(Window? window) {
+    if (window == null || window.closed) return;
+    if (window.token != 0) {
+      mxp_close(window.token);
+      return;
+    }
+    App? app = window.app;
+    begin_entities(app);
+    defer finish_entities(app);
+    close_tracked_window(window);
+  }
+
+  void show_window(Window? window) {
+    if (window == null || window.closed) return;
+    if (window.token != 0) mxp_show(window.token);
+    else if (managed_headless_window(window)) {
+      set_window_visibility(window, true);
+      activate_headless(window);
+    }
+  }
+
+  static void close_tracked_window(Window window) {
+    App? app = window.app;
+    if (app == null) {
+      close_window_state(window);
+      return;
+    }
+    long index = window.id != 0 ? app.windows.index_of(window) : -1;
+    bool was_active = active_window(app) == window;
+    if (index >= 0) app.windows.remove(index);
+    if (was_active) {
+      app.active_window = null;
+      schedule_activation(app);
+    }
+    close_window_state(window);
+    if (index < 0) return;
+    if (was_active && app.headless != null) restore_headless_focus(app);
+    notify_window_closed(app, window.id);
+    if (!app.windows.len) schedule_window_quit(app);
+  }
+
+  static void clear_tasks();
+
+  static void finish_application(App app) {
+    app.stopping = true;
+    if (app.headless == null) {
+      mxp_watch_appearance(null);
+      mxp_watch_system_sleep(null);
+      mxp_watch_power(null);
+      mxp_watch_work(null);
+      mxp_watch_displays(null);
+      mxp_watch_keyboard_layout(null);
+    }
+    clear_background();
+    clear_idle_sleep(app);
+    begin_entities(app);
+    Window[] windows = app.windows;
+    for window in windows { close_window(window); }
+    clear_tasks();
+    finish_entities(app);
+    app.close_observers = null;
+    app.activation_signal = null;
+    app.power_signal = null;
+    app.power_task = 0;
+    app.sleep_status_signal = null;
+    app.sleep_signal = null;
+    app.wake_signal = null;
+    app.keyboard_layout_signal = null;
+    app.keyboard_layout_task = 0;
+    drain_entities(app);
+    running = null;
+  }
+
+  static void work_ready() {
+    image_assets_ready();
+    dispatch_background();
+  }
+
+  static void finish_native_application() {
+    App? app = running;
+    if (app == null || app.stopping || app.headless != null) return;
+    finish_application(app);
+    mxp_shutdown();
+  }
+
+  int run(fn(App) start) {
+    if (running != null || start == null) return 1;
+    mxp_prepare();
+    App app = App{ .windows = [], .animation_epoch = mxp_now() };
+    running = app;
+    app.work_notifications = mxp_watch_work(work_ready) != 0;
+    app.display_list = read_displays();
+    mxp_watch_displays(schedule_display_refresh);
+    mxp_watch_keyboard_layout(native_keyboard_layout);
+    start_appearance(app);
+    start_power(app);
+    mxp_watch_system_sleep(system_sleep_received);
+    begin_entities(app);
+    start(app);
+    finish_entities(app);
+    bool started = app.quit_requested;
+    if (!started && (app.windows.len > 0 || !quits_on_last_window(app))) {
+      app.loop_started = true;
+      int loop = mxp_run_loop(1);
+      // MX_LOOP_HOSTED keeps the app alive until the host calls finish_native_application.
+      if (loop == 2) return 0;
+      started = loop != 0;
+    }
+    finish_native_application();
+    return started ? 0 : 1;
+  }
+
+  bool hovered(Window window, string id) { return window.hovered == id && id != null; }
+  bool pressed(Window window, string id) { return window.pressed == id && id != null; }
+  bool focused(Window window, string id) {
+    return window.active && window.focused == id && id != null;
+  }
+
+  void clipboard_write(string text) {
+    HeadlessRuntime? host = running_headless();
+    if (host != null) {
+      host.clipboard = text;
+      host.clipboard_image = null;
+    } else mxp_clipboard_write(text);
+  }
+
+  string clipboard_read() {
+    HeadlessRuntime? host = running_headless();
+    return host != null ? host.clipboard : string(mxp_clipboard_read());
+  }
+  string backend() { return string(mxp_backend()); }
+  int primary_modifier() { return mxp_primary_modifier(); }
+}

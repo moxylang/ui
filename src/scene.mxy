@@ -1,0 +1,195 @@
+namespace ui {
+  enum Gradient { Vertical, Horizontal }
+  enum TextEffect { Bold = 1, Italic = 2, Underline = 4, Strike = 8 }
+  enum BorderStyle { Solid, Dashed }
+
+  struct UnderlineStyle {
+    uint32_t color;
+    float thickness;
+    bool wavy;
+  }
+
+  struct StrikethroughStyle {
+    uint32_t color;
+    float thickness;
+  }
+
+  struct TextFormat {
+    float size;
+    Font font;
+    FontFace face;
+    uint32_t color;
+    uint32_t background;
+    int effects;
+    UnderlineStyle underline;
+    StrikethroughStyle strikethrough;
+  }
+
+  struct TextSpan {
+    string text;
+    float size;
+    Font font;
+    FontFace face;
+    uint32_t color;
+    uint32_t background;
+    int effects;
+    UnderlineStyle underline;
+    StrikethroughStyle strikethrough;
+  }
+
+  struct BoxShadow {
+    uint32_t color;
+    Point offset;
+    float blur_radius;
+    float spread_radius;
+    bool inset;
+  }
+
+  struct Paint {
+    uint32_t fill;
+    uint32_t end;
+    uint32_t stroke;
+    uint32_t shadow;
+    float radius;
+    float border;
+    float blur;
+    float shadow_y;
+    bool gradient;
+    Gradient axis;
+    Background background;
+    Corners corner_radii;
+    Insets border_widths;
+    BorderStyle border_style;
+    BoxShadow[] shadows;
+  }
+
+  struct Canvas {
+    void *native;
+    Bounds bounds;
+    Bounds clip;
+    float opacity;
+    double time;
+    bool reduced_motion;
+    WindowColorSpace color_space;
+    string element_id;
+    ImagePass *images;
+  }
+
+  void paint_layer(Canvas canvas, fn(Canvas) draw) {
+    if (draw == null) return;
+    mxp_layer_begin(canvas.native);
+    defer mxp_layer_end(canvas.native);
+    draw(canvas);
+  }
+
+  float text_width(string value, float size, Font font) {
+    return mxp_text_width(value, size, (int)font);
+  }
+
+  float text_height(string value, float size, Font font) {
+    return max(size * 1.26f, mxp_text_height(value, size, (int)font));
+  }
+
+  static void paint_quad_surface(Canvas canvas, Bounds rect, Paint paint) {
+    Bounds clip = canvas.clip;
+    if (has_corner_radii(paint.corner_radii) || has_border_widths(paint.border_widths) ||
+        paint.border_style == BorderStyle::Dashed) {
+      paint_outline_quad(canvas, rect, paint);
+      return;
+    }
+    if (paint.background.kind != BackgroundKind::BackgroundUnset) {
+      Bounds visible = intersect(rect, clip);
+      if (canvas.native && canvas.opacity > 0 && visible.w > 0 && visible.h > 0) {
+        NativeShapePaint shape = shape_paint(canvas, rect, paint);
+        mxp_fill_quad(canvas.native, &shape);
+      }
+      return;
+    }
+    if (!paint.fill && !paint.end && !paint.stroke) return;
+    mxp_quad(canvas.native, rect.x, rect.y, rect.w, rect.h, clip.x, clip.y, clip.w, clip.h,
+      paint.fill, paint.gradient ? paint.end : paint.fill, paint.radius,
+      paint.border, paint.stroke, canvas.opacity, paint.axis == Gradient::Horizontal);
+  }
+
+  void paint_quad(Canvas canvas, Bounds rect, Paint paint) {
+    if (!canvas.native || canvas.opacity <= 0 || rect.w <= 0 || rect.h <= 0 ||
+        canvas.clip.w <= 0 || canvas.clip.h <= 0) return;
+    if (!(paint.shadow & 255) && !paint.shadows.len) {
+      paint_quad_surface(canvas, rect, paint);
+      return;
+    }
+    Corners radii = quad_corner_radii(rect, paint);
+    if ((paint.shadow & 255) && paint.blur > 0) {
+      paint_box_shadow(canvas, rect, radii, BoxShadow{ .color = paint.shadow,
+        .offset = Point{ .y = paint.shadow_y }, .blur_radius = paint.blur }, ShadowMode::Legacy);
+    }
+    paint_drop_shadows(canvas, rect, radii, paint.shadows);
+    if (!has_inset_shadow(paint.shadows)) {
+      paint_quad_surface(canvas, rect, paint);
+      return;
+    }
+    Paint fill = paint;
+    fill.stroke = 0;
+    fill.border = 0;
+    fill.border_widths = Insets{};
+    paint_quad_surface(canvas, rect, fill);
+    paint_inset_shadows(canvas, rect, radii, paint.shadows);
+    if (!(paint.stroke & 255)) return;
+    paint.fill = 0;
+    paint.end = 0;
+    paint.background = Background{};
+    paint_quad_surface(canvas, rect, paint);
+  }
+
+  void paint_text(Canvas canvas, string value, float x, float y, float size, Font font,
+    uint32_t color) {
+    Bounds clip = canvas.clip;
+    mxp_text(canvas.native, value, x, y, size, (int)font, color,
+      clip.x, clip.y, clip.w, clip.h, canvas.opacity);
+  }
+
+  static float decoration_thickness(float thickness, float fallback) {
+    return thickness > 0 && isfinite(thickness) ? thickness : fallback;
+  }
+
+  static bool can_paint_decoration(Canvas canvas, Point origin, float width, uint32_t color) {
+    return canvas.native != null && canvas.opacity > 0 && (color & 255) &&
+      isfinite(origin.x) && isfinite(origin.y) && isfinite(width) && width > 0 &&
+      canvas.clip.w > 0 && canvas.clip.h > 0;
+  }
+
+  static void paint_decoration(Canvas canvas, Point origin, float width, uint32_t color,
+    float thickness, bool wavy) {
+    if (!can_paint_decoration(canvas, origin, width, color)) return;
+    Bounds clip = canvas.clip;
+    mxp_text_decoration(canvas.native, origin.x, origin.y, width, clip.x, clip.y, clip.w, clip.h,
+      color, decoration_thickness(thickness, 1), canvas.opacity, wavy);
+  }
+
+  void paint_underline(Canvas canvas, Point origin, float width, UnderlineStyle style) {
+    paint_decoration(canvas, origin, width, style.color, style.thickness, style.wavy);
+  }
+
+  struct UnderlineExclusion { float start; float end; }
+
+  void paint_underline_with_exclusions(Canvas canvas, Point origin, float width,
+    UnderlineStyle style, UnderlineExclusion[] exclusions) {
+    if (!exclusions.len) {
+      paint_underline(canvas, origin, width, style);
+      return;
+    }
+    if (!can_paint_decoration(canvas, origin, width, style.color)) return;
+    UnderlineExclusion *spans = (UnderlineExclusion *)calloc(exclusions.len, sizeof(UnderlineExclusion));
+    if (spans == null) return;
+    defer free(spans);
+    for i, exclusion in exclusions { spans[i] = exclusion; }
+    Bounds clip = canvas.clip;
+    mxp_text_decoration_excluding(canvas.native, origin.x, origin.y, width,
+      clip.x, clip.y, clip.w, clip.h, style.color, decoration_thickness(style.thickness, 1),
+      canvas.opacity, style.wavy, spans, (size_t)exclusions.len);
+  }
+
+  void paint_strikethrough(Canvas canvas, Point origin, float width, StrikethroughStyle style) {
+    paint_decoration(canvas, origin, width, style.color, style.thickness, false);
+  }
+}

@@ -1,0 +1,123 @@
+#include "ui.mxy"
+using ui;
+
+static bool key(Window window, int code, int modifiers) {
+  return test_dispatch(window, Event{ .kind = EventKind::Key, .key = code, .modifiers = modifiers });
+}
+
+static void composition_transaction() {
+  TextInput input = rich_text_input([
+    formatted_span("keep ", TextFormat{}),
+    formatted_span("é👩‍💻", TextFormat{ .effects = Bold }),
+    formatted_span(" tail", TextFormat{ .effects = Italic }),
+  ]);
+  string before = input.value;
+  TextFormatRange[] formats = input.style.formats;
+  Window window = test_window(300, 120, (Window window) =>
+    text_area(window, "mark", input, "Notes", 120, ControlTheme{}))!;
+  focus(window, "mark");
+  assert(test_dispatch(window, Event{ .kind = EventKind::Mark, .text = "a字", .has_text_range = true,
+    .start = 4, .end = 4, .has_mark_edit = true, .replace_start = 5,
+    .replace_end = "keep é👩‍💻".len, .mark_start = 1, .mark_end = 4 }));
+  TextDisplay preview = text_display(input);
+  assert(input.value == before && input.cursor == before.len && !input.undo.len);
+  assert(preview.value == "keep a字 tail" && preview.mark_start == 6 && preview.mark_end == 9);
+  assert(preview.cursor == 9);
+  assert(test_dispatch(window, Event{ .kind = EventKind::Text, .text = "a語" }));
+  assert(input.value == "keep a語 tail" && input.cursor == 9 && input.undo.len == 1);
+  assert(format_at(input.style.formats, 10).effects == Italic);
+  assert(undo_text(input) && input.value == before && input.cursor == before.len);
+  assert(same_formats(input.style.formats, formats));
+  assert(redo_text(input) && input.value == "keep a語 tail");
+  close_window(window);
+}
+
+static void pointer_units() {
+  TextInput field = text_input("one café three");
+  Window window = test_window(340, 36, (Window window) =>
+    text_field(window, "field", field, "Input", ControlTheme{}))!;
+  float middle = (mxp_text_offset(field.value, 14, 0, 5) + mxp_text_offset(field.value, 14, 0, 6)) / 2;
+  Point at = Point{ .x = 11 + middle, .y = 15 };
+  assert(test_dispatch(window, Event{ .kind = EventKind::Down, .key = 1, .at = at, .click_count = 2 }));
+  assert(field.anchor == 4 && field.cursor == "one café".len);
+  assert(test_dispatch(window, Event{ .kind = EventKind::Move, .key = 1, .at = Point{ .x = 13, .y = 15 } }));
+  assert(field.anchor == "one café".len && field.cursor == 0);
+  assert(test_dispatch(window, Event{ .kind = EventKind::Up, .key = 1, .at = at }));
+  close_window(window);
+
+  TextInput area = text_input("first café\r\nsecond row");
+  window = test_window(320, 132, (Window window) =>
+    text_area(window, "area", area, "Notes", 132, ControlTheme{}))!;
+  Point after_word = Point{ .x = 200, .y = 16 };
+  assert(test_dispatch(window, Event{ .kind = EventKind::Down, .key = 1, .at = after_word, .click_count = 2 }));
+  assert(area.anchor == 6 && area.cursor == "first café".len);
+  test_dispatch(window, Event{ .kind = EventKind::Up, .key = 1, .at = after_word });
+  assert(test_dispatch(window, Event{ .kind = EventKind::Down, .key = 1, .at = Point{ .x = 22, .y = 16 },
+    .click_count = 3 }));
+  assert(area.anchor == 0 && area.cursor == "first café".len);
+  EditorLine end = area.area.lines[1];
+  Point on_second = Point{ .x = 22, .y = editor_box(window.root.bounds).y + end.y + end.height / 2 };
+  assert(test_dispatch(window, Event{ .kind = EventKind::Move, .key = 1, .at = on_second }));
+  assert(area.anchor == 0 && area.cursor == area.value.len);
+  close_window(window);
+}
+
+void main() {
+  TextInput document = text_input("A👩‍💻\r\nBé\nC\n");
+  Window window = test_window(180, 126, (Window window) =>
+    text_area(window, "document", document, "Notes", 126, ControlTheme{}))!;
+  assert(key(window, KeyTab, 0) && focused(window, "document"));
+  int primary = primary_modifier();
+  assert(key(window, KeyHome, primary) && document.cursor == 0);
+  assert(key(window, KeyEnd, 0) && document.cursor == "A👩‍💻".len);
+  assert(key(window, KeyBackspace, 0) && document.value == "A\r\nBé\nC\n");
+  assert(key(window, KeyZ, primary) && document.value == "A👩‍💻\r\nBé\nC\n");
+  assert(document.cursor == "A👩‍💻".len && document.anchor == document.cursor);
+  assert(key(window, KeyZ, primary | Shift) && document.value == "A\r\nBé\nC\n");
+
+  assert(key(window, KeyA, primary));
+  assert(test_dispatch(window, Event{ .kind = EventKind::Text, .text = "first\r\nsecond\rthird" }));
+  assert(document.value == "first\nsecond\nthird");
+  assert(key(window, KeyZ, primary) && document.anchor == 0 && document.cursor == document.value.len);
+  assert(key(window, KeyZ, primary | Shift) && document.value == "first\nsecond\nthird");
+  assert(key(window, KeyHome, primary));
+  assert(key(window, KeyDown, 0) && document.cursor == 6);
+  assert(key(window, KeyEnd, Shift) && document.anchor == 6 && document.cursor == 12);
+  assert(test_dispatch(window, Event{
+    .kind = EventKind::Mark, .text = "東京", .start = 0, .end = 3, .has_text_range = true,
+  }));
+  assert(document.value == "first\nsecond\nthird" && document.marked_start == 0 && document.marked_end == 3);
+  assert(test_dispatch(window, Event{ .kind = EventKind::Text, .text = "東京" }));
+  assert(document.value == "first\n東京\nthird" && document.marked == null);
+  assert(key(window, KeyReturn, 0) && document.value == "first\n東京\n\nthird");
+  assert(key(window, KeyZ, primary) && document.value == "first\n東京\nthird");
+  assert(key(window, KeyZ, primary) && document.anchor == 6 && document.cursor == 12);
+
+  document.value = "line one wraps at a narrow width more than once\n".repeat(8);
+  test_refresh(window);
+  assert(key(window, KeyHome, primary));
+  assert(key(window, KeyEnd, 0));
+  assert(document.area.lines.len > 9 && document.cursor == document.area.lines[0].end);
+  assert(key(window, KeyHome, 0) && document.cursor == 0);
+  assert(test_dispatch(window, Event{
+    .kind = EventKind::Scroll, .at = Point{ .x = 38, .y = 30 }, .delta = Point{ .y = -60 },
+  }));
+  assert(document.area.scroll == 60);
+  assert(test_dispatch(window, Event{ .kind = EventKind::Down, .key = 1, .at = Point{ .x = 12, .y = 30 } }));
+  long at = document.cursor;
+  assert(at > 0 && document.anchor == at);
+  assert(test_dispatch(window, Event{ .kind = EventKind::Move, .key = 1, .at = Point{ .x = 60, .y = 65 } }));
+  assert(document.anchor == at && document.cursor > at);
+  assert(test_dispatch(window, Event{ .kind = EventKind::Up, .key = 1, .at = Point{ .x = 60, .y = 65 } }));
+  assert(!undo_text(document));
+
+  document.value = "one két 🧪\nnew words";
+  int word_modifier = primary == Command ? Alt : Control;
+  assert(key(window, KeyEnd, primary));
+  assert(key(window, KeyLeft, word_modifier) && document.cursor == "one két 🧪\nnew ".len);
+  assert(key(window, KeyBackspace, word_modifier) && document.value == "one két 🧪\nwords");
+  assert(key(window, KeyRight, word_modifier) && document.cursor == document.value.len);
+  close_window(window);
+  pointer_units();
+  composition_transaction();
+}

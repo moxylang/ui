@@ -1,0 +1,113 @@
+#include "workerthreads.mxy"
+#if !defined(_WIN32) && !defined(__wasi__)
+#include <unistd.h>
+#endif
+
+namespace ui {
+  static const int background_capacity = 128;
+
+  ref struct BackgroundJob {
+    uint64_t id;
+    BackgroundWork work;
+  }
+
+#if !defined(__wasi__) || defined(MX_WEB_THREADS)
+  static pthread_mutex_t background_queue_lock = PTHREAD_MUTEX_INITIALIZER;
+  static pthread_cond_t background_queue_changed = PTHREAD_COND_INITIALIZER;
+  static bool background_workers_started;
+  static BackgroundJob[] background_waiting;
+  static BackgroundJob[] background_ready;
+  static map[uint64_t, BackgroundJob] background_active;
+
+  static void *background_worker(void *argument) {
+    (void)argument;
+    while (true) {
+      pthread_mutex_lock(&background_queue_lock);
+      while (background_waiting.len == 0)
+        pthread_cond_wait(&background_queue_changed, &background_queue_lock);
+      BackgroundJob job = background_waiting[0];
+      background_waiting.remove(0);
+      pthread_mutex_unlock(&background_queue_lock);
+
+      // the worker owns the work until publishing it under the queue lock
+      compute_background(job.work);
+
+      bool wake = false;
+      pthread_mutex_lock(&background_queue_lock);
+      if (background_active.has(job.id) && background_active[job.id] == job) {
+        wake = background_ready.len == 0;
+        background_ready.push(job);
+      }
+      pthread_mutex_unlock(&background_queue_lock);
+      if (wake) mxp_wake();
+    }
+    return null;
+  }
+
+  static long background_processor_count() {
+#if defined(__wasi__)
+    return 1;
+#elif defined(_WIN32)
+    return pthread_num_processors_np();
+#else
+    return sysconf(_SC_NPROCESSORS_ONLN);
+#endif
+  }
+
+  static bool start_background_workers() {
+    long count = background_processor_count();
+    if (count < 1) count = 1;
+    if (count > 4) count = 4;
+    return start_detached_workers(count, background_worker);
+  }
+
+  static bool background_submit(uint64_t id, BackgroundWork work) {
+    pthread_mutex_lock(&background_queue_lock);
+    defer pthread_mutex_unlock(&background_queue_lock);
+    if (background_active.len >= background_capacity) return false;
+    if (!background_workers_started) background_workers_started = start_background_workers();
+    if (!background_workers_started) return false;
+    BackgroundJob job = BackgroundJob{ .id = id, .work = work };
+    background_active[id] = job;
+    background_waiting.push(job);
+    pthread_cond_signal(&background_queue_changed);
+    return true;
+  }
+
+  static void background_remove(uint64_t id) {
+    pthread_mutex_lock(&background_queue_lock);
+    BackgroundJob? job = background_active.has(id) ? background_active[id] : null;
+    if (job != null) {
+      background_active.remove(id);
+      long waiting = background_waiting.index_of(job);
+      if (waiting >= 0) background_waiting.remove(waiting);
+      else {
+        long ready = background_ready.index_of(job);
+        if (ready >= 0) background_ready.remove(ready);
+      }
+    }
+    pthread_mutex_unlock(&background_queue_lock);
+  }
+
+  static BackgroundJob background_take() {
+    pthread_mutex_lock(&background_queue_lock);
+    BackgroundJob? job = null;
+    if (background_ready.len > 0) {
+      job = background_ready[0];
+      background_ready.remove(0);
+      background_active.remove(job.id);
+    }
+    pthread_mutex_unlock(&background_queue_lock);
+    return job;
+  }
+#else
+  static bool background_submit(uint64_t id, BackgroundWork work) {
+    (void)id;
+    (void)work;
+    return false;
+  }
+
+  static void background_remove(uint64_t id) { (void)id; }
+  static BackgroundJob? background_take() { return null; }
+#endif
+}

@@ -1,0 +1,24 @@
+[package]
+name = "moxysvg"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+image = { version = "=0.25.8", default-features = false, features = ["gif", "png", "webp"] }
+resvg = { version = "=0.49.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
+unicode-bidi = "=0.3.18"
+unicode-segmentation = "=1.12.0"
+
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+moxywgpu = { path = "../wgpu" }
+
+[target.'cfg(windows)'.dependencies]
+accesskit = "=0.25.0"
+accesskit_windows = "=0.35.0"
+image = { version = "=0.25.8", default-features = false, features = ["jpeg", "bmp", "ico", "pnm", "tga"] }
+windows = { version = "=0.62.2", features = ["Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging"] }

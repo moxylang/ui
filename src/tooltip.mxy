@@ -1,0 +1,226 @@
+namespace ui {
+  struct Tooltip {
+    fn(Window) -> Element build;
+    double show_delay;
+    bool hoverable;
+  }
+
+  enum TooltipPhase { TooltipWaiting, TooltipShown, TooltipLeaving };
+
+  ref struct TooltipRequest {
+    string trigger;
+    TooltipPhase phase;
+    double due;
+    int timer;
+    Point origin;
+    bool hoverable;
+    Element? layer;
+    DeferredDraw[] draws;
+  }
+
+  Element tooltip(Element element, fn(Window) -> Element build) {
+    element.tooltip = Tooltip{ .build = build, .show_delay = 0.5 };
+    return element;
+  }
+
+  Element hoverable_tooltip(Element element, fn(Window) -> Element build) {
+    tooltip(element, build);
+    element.tooltip.hoverable = true;
+    return element;
+  }
+
+  Element tooltip_show_delay(Element element, double seconds) {
+    if (seconds >= 0 && isfinite(seconds)) element.tooltip.show_delay = seconds;
+    return element;
+  }
+
+  static void cancel_tooltip_timer(TooltipRequest request) {
+    if (request.timer != 0) cancel_task(request.timer);
+    request.timer = 0;
+  }
+
+  static bool clear_tooltip(Window window) {
+    TooltipRequest? request = window.tooltip;
+    if (request == null) return false;
+    cancel_tooltip_timer(request);
+    window.tooltip = null;
+    return request.layer != null;
+  }
+
+  static bool stop_tooltip(Window window) {
+    window.tooltip_tracking = false;
+    return clear_tooltip(window);
+  }
+
+  static void schedule_tooltip(Window window, TooltipRequest request, double now, double delay) {
+    cancel_tooltip_timer(request);
+    request.due = now + delay;
+    if (delay <= 0 || !isfinite(request.due)) return;
+    Observer observer = Observer{ .window = window };
+    request.timer = after(delay, () => {
+      Window? live = observer.window;
+      if (live == null || live.closed || live.tooltip != request) return;
+      request.timer = 0;
+      invalidate(live);
+    });
+  }
+
+  static bool tooltip_due(Window window, double now) {
+    TooltipRequest? request = window.tooltip;
+    return request != null && request.phase != TooltipShown && now >= request.due;
+  }
+
+  static bool tooltip_trigger(Element? element) {
+    if (element == null || element.id == null || element.disabled || element.focus_only ||
+        element.style.opacity <= 0 || element.tooltip.build == null) return false;
+    Bounds visible = intersect(element.bounds, element.clip);
+    return visible.w > 0 && visible.h > 0;
+  }
+
+  static Element? mounted_tooltip_trigger(Element tree, string id) {
+    Element[] path = [];
+    if (!action_path(tree, id, &path)) return null;
+    for element in path {
+      if (element.focus_only || element.style.opacity <= 0) return null;
+    }
+    Element element = path.last();
+    return tooltip_trigger(element) ? element : null;
+  }
+
+  static bool hits_tooltip(TooltipRequest? request, Element[] path) {
+    return request != null && request.hoverable && request.layer != null && path.len > 0 &&
+      path.last() == request.layer;
+  }
+
+  static Element[] tooltip_hit_path(TooltipRequest? request, Point at) {
+    if (request == null || !request.hoverable || request.layer == null) return [];
+    Element[] path = deferred_hit_path(request.draws, at);
+    return path.len ? path : hit_path(request.layer, at);
+  }
+
+  static void show_tooltip(Window window, TooltipRequest request) {
+    cancel_tooltip_timer(request);
+    request.origin = window.tooltip_pointer;
+    request.phase = TooltipShown;
+  }
+
+  static bool update_tooltip(Window window, Element[] path, bool on_scrollbar, double now) {
+    if (!window.visible || window.prompt != null) return stop_tooltip(window);
+    if (!window.tooltip_tracking) return clear_tooltip(window);
+    Point at = window.tooltip_pointer;
+    TooltipRequest? request = window.tooltip;
+    Element? source = request != null ? mounted_tooltip_trigger(window.scene_root, request.trigger) : null;
+    bool on_layer = hits_tooltip(request, path);
+    bool redraw = false;
+    if (request != null && source == null) {
+      redraw = clear_tooltip(window);
+      request = null;
+    }
+    if (on_layer && (request == null || source == null || !source.tooltip.hoverable)) {
+      path = scene_hit_path(window, at);
+      on_scrollbar = scrollbar_target(path, at).element != null;
+      on_layer = false;
+    }
+
+    Element? candidate = null;
+    if (!on_layer && !on_scrollbar) {
+      for element in path {
+        if (!tooltip_trigger(element) || !contains(intersect(element.clip, element.bounds), at)) continue;
+        candidate = element;
+        break;
+      }
+    }
+    if (request != null) {
+      bool on_trigger = candidate != null && candidate.id == request.trigger;
+      if (on_trigger || on_layer) {
+        if (request.phase == TooltipWaiting && now >= request.due) {
+          show_tooltip(window, request);
+          return true;
+        }
+        if (request.phase == TooltipLeaving) {
+          cancel_tooltip_timer(request);
+          request.phase = TooltipShown;
+        }
+        return redraw;
+      }
+      if (request.layer != null && source != null && source.tooltip.hoverable) {
+        if (request.phase != TooltipLeaving) {
+          request.phase = TooltipLeaving;
+          schedule_tooltip(window, request, now, 0.5);
+        }
+        if (now < request.due) return redraw;
+      }
+      if (clear_tooltip(window)) redraw = true;
+    }
+    if (candidate == null) return redraw;
+    request = TooltipRequest{ .trigger = candidate.id };
+    window.tooltip = request;
+    double delay = candidate.tooltip.show_delay;
+    if (delay > 0) {
+      schedule_tooltip(window, request, now, delay);
+      return redraw;
+    }
+    show_tooltip(window, request);
+    return true;
+  }
+
+  static bool tooltip_pointer_event(Window window, int kind, Event event, Element[] path, bool on_scrollbar) {
+    TooltipRequest? request = window.tooltip;
+    if (kind == 3 || kind == 5) {
+      if (!hits_tooltip(request, path)) return stop_tooltip(window);
+    } else {
+      bool captured = request != null && request.hoverable && request.layer != null &&
+        (by_id(request.layer, window.pressed) != null ||
+         by_id(request.layer, window.scrollbar_drag.id) != null);
+      if (window.dragging) return stop_tooltip(window);
+      if (kind == 4 && !captured) return false;
+      if (kind == 1 && (event.key || window.scrollbar_drag.held)) {
+        if (captured) return false;
+        return stop_tooltip(window);
+      }
+    }
+    window.tooltip_pointer = event.at;
+    window.tooltip_tracking = true;
+    return update_tooltip(window, path, on_scrollbar,
+      window.token != 0 ? mxp_now() : test_window_time(window));
+  }
+
+  static Element mount_tooltip(Window window, Element tree, ScrollPositions scrolls) {
+    Element[] path = window.tooltip_tracking ? window_hit_path(window, window.tooltip_pointer) : [];
+    bool on_scrollbar = scrollbar_target(path, window.tooltip_pointer).element != null;
+    update_tooltip(window, path, on_scrollbar, window.time);
+    TooltipRequest? request = window.tooltip;
+    if (request == null || request.phase == TooltipWaiting) return tree;
+    Element? trigger = by_id(tree, request.trigger);
+    if (trigger == null) return tree;
+    Element content = trigger.tooltip.build(window);
+    if (window.closed || window.tooltip != request) return tree;
+    if (content == null) {
+      request.layer = null;
+      request.draws = null;
+      return tree;
+    }
+    request.hoverable = trigger.tooltip.hoverable;
+    Element layer = child(div(), content);
+    layer.id = "@tooltip.layer";
+    layer.retain_focus = true;
+    // the available window bounds can be narrower than the tooltip's natural width
+    layer.style.max_width = max(1, window.viewport.w - 12);
+    AnchorOptions anchor = { .position = request.origin, .offset = Point{7, 7}, .margin = inset(6, 6) };
+    layout_root(layer, window.viewport, scrolls, null, &anchor);
+    request.layer = layer;
+    request.draws = deferred_draws(layer);
+    return children(stack(), [tree, layer]);
+  }
+
+  static void paint_tooltip(Window window, Canvas canvas, AnimationWake *wake) {
+    TooltipRequest? request = window.tooltip;
+    if (request == null || request.layer == null) return;
+    paint_element(window, canvas, request.layer, wake);
+    for draw in request.draws {
+      Canvas layer = canvas;
+      layer.opacity = draw.opacity;
+      paint_element(window, layer, draw.element, wake);
+    }
+  }
+}

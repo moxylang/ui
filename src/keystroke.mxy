@@ -1,0 +1,90 @@
+#include "utf8.mxy"
+
+namespace ui {
+  static bool key_space(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
+
+  static int modifier_name(string name) {
+    match name {
+      "ctrl" => return Control,
+      "alt" => return Alt,
+      "shift" => return Shift,
+      "cmd" => return Command,
+      "win" => return Command,
+      "super" => return Command,
+      "secondary" => return primary_modifier(),
+      _ => return 0,
+    }
+  }
+
+  static int named_key_code(string key) {
+    match key {
+      "space" => return KeySpace,
+      "enter" => return KeyReturn,
+      "tab" => return KeyTab,
+      "backspace" => return KeyBackspace,
+      "escape" => return KeyEscape,
+      "delete" => return KeyDelete,
+      "home" => return KeyHome,
+      "end" => return KeyEnd,
+      "left" => return KeyLeft,
+      "right" => return KeyRight,
+      "up" => return KeyUp,
+      "down" => return KeyDown,
+      "pageup" => return KeyPageUp,
+      "pagedown" => return KeyPageDown,
+      "f1" => return KeyF1,
+      "f2" => return KeyF2,
+      "f3" => return KeyF3,
+      "f4" => return KeyF4,
+      "f5" => return KeyF5,
+      "f6" => return KeyF6,
+      "f7" => return KeyF7,
+      "f8" => return KeyF8,
+      "f9" => return KeyF9,
+      "f10" => return KeyF10,
+      "f11" => return KeyF11,
+      "f12" => return KeyF12,
+      _ => return -1,
+    }
+  }
+
+  static int utf8_width(string text, long at) {
+    if (at < 0 || at >= text.len) return 0;
+    return utf8_scalar_width((const unsigned char *)(const char *)text + at, (size_t)(text.len - at));
+  }
+
+  static Result<Keystroke> parse_stroke(string source) {
+    string key = source.lower();
+    int modifiers = 0;
+    long separator = key.find("-");
+    while (separator > 0) {
+      int modifier = modifier_name(key.slice(0, separator));
+      if (modifier == 0) break;
+      if (modifiers & modifier) return Err("Repeated modifier in '\(source)'");
+      modifiers |= modifier;
+      key = key.slice(separator + 1, key.len);
+      separator = key.find("-");
+    }
+    string name = canonical_key(key);
+    if (name == null || (named_key_code(name) < 0 && utf8_width(name, 0) != name.len) ||
+        (unsigned char)name[0] < 0x21 || (unsigned char)name[0] == 0x7f)
+      return Err("Invalid keystroke '\(source)'");
+    return Ok(logical_keystroke(name, modifiers));
+  }
+
+  Result<Keystroke[]> parse_keystrokes(string source) {
+    Keystroke[] sequence;
+    long at = 0;
+    while (at < source.len) {
+      while (at < source.len && key_space(source[at])) at++;
+      long start = at;
+      while (at < source.len && !key_space(source[at])) at++;
+      if (start == at) break;
+      Result<Keystroke> stroke = parse_stroke(source.slice(start, at));
+      if (stroke.is_err()) return Err(stroke.error());
+      sequence.push(stroke.unwrap());
+    }
+    if (sequence.len == 0) return Err("Expected at least one keystroke");
+    return Ok(sequence);
+  }
+}

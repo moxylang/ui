@@ -1,0 +1,46 @@
+namespace ui {
+  Element menu_panel(Window window, string id, MenuItem[] items, string scope,
+    ControlTheme theme, fn() dismiss) {
+    Element panel = div();
+    panel.style.gap = 3;
+    for i, entry in items {
+      string key = "\(id).\(i)";
+      match entry.kind {
+        MenuKind::Separator => {
+          Element line = div();
+          line.style.height = px(1);
+          line.style.margin.top = px(3);
+          line.style.margin.bottom = px(3);
+          line.style.paint.fill = theme.stroke;
+          child(panel, line);
+        },
+        MenuKind::Submenu => {
+          Element group = div();
+          group.style.gap = 2;
+          group.style.padding.left = 7;
+          child(group, label(entry.title, 12, Font::Semibold, theme.quiet));
+          child(group, menu_panel(window, key, entry.items, scope, theme, dismiss));
+          child(panel, group);
+        },
+        MenuKind::CommandItem => {
+          // the row lives in the window's scene, so its action holds the window weakly
+          Observer owner = Observer{ .window = window };
+          Element row = button(window, key, entry.title, theme, () => {
+            if (dismiss != null) dismiss();
+            Window? live = owner.window;
+            if (live != null) invoke_menu_item(live, entry, scope);
+          });
+          row.retain_focus = true;
+          row.style.padding = inset(8, 5);
+          if (!menu_item_available(window, entry, scope)) {
+            row.disabled = true;
+            row.text_color = theme.quiet;
+            row.style.opacity = 0.68;
+          }
+          child(panel, row);
+        },
+      }
+    }
+    return panel;
+  }
+}

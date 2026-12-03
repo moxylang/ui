@@ -1,0 +1,112 @@
+namespace ui {
+  struct TextFormatRange {
+    long start;
+    long end;
+    TextFormat format;
+  }
+
+  struct TextEditStyle {
+    TextFormatRange[] formats;
+    TextFormat typing;
+    long typing_at;
+    bool typing_set;
+  }
+
+  static TextFormat normalize_format(TextFormat format) {
+    if (!(format.size > 0 && format.size <= 8192) || format.size == 14) format.size = 0;
+    format.effects &= Bold | Italic | Underline | Strike;
+    format.underline.thickness = decoration_thickness(format.underline.thickness, 0);
+    format.strikethrough.thickness = decoration_thickness(format.strikethrough.thickness, 0);
+    return format;
+  }
+
+  static bool same_format(TextFormat a, TextFormat b) {
+    return a.size == b.size && a.font == b.font && a.color == b.color
+      && a.face.family == b.face.family && a.face.weight == b.face.weight
+      && a.face.slant == b.face.slant && a.face.fallbacks == b.face.fallbacks
+      && a.face.features == b.face.features
+      && a.background == b.background && a.effects == b.effects
+      && a.underline.color == b.underline.color && a.underline.thickness == b.underline.thickness
+      && a.underline.wavy == b.underline.wavy
+      && a.strikethrough.color == b.strikethrough.color
+      && a.strikethrough.thickness == b.strikethrough.thickness;
+  }
+
+  static bool same_formats(TextFormatRange[] a, TextFormatRange[] b) {
+    if (a.len != b.len) return false;
+    for (long i = 0; i < a.len; i++) {
+      if (a[i].start != b[i].start || a[i].end != b[i].end ||
+          !same_format(a[i].format, b[i].format)) return false;
+    }
+    return true;
+  }
+
+  static void add_format(TextFormatRange[] *formats, long start, long end, TextFormat format) {
+    if (start >= end || same_format(format, TextFormat{})) return;
+    long count = (*formats).len;
+    if (count > 0) {
+      TextFormatRange last = (*formats)[count - 1];
+      if (last.end == start && same_format(last.format, format)) {
+        (*formats)[count - 1] = TextFormatRange{ .start = last.start, .end = end, .format = format };
+        return;
+      }
+    }
+    (*formats).push(TextFormatRange{ .start = start, .end = end, .format = format });
+  }
+
+  static void copy_formats(TextFormatRange[] *out, TextFormatRange[] formats, long start, long end,
+    long shift) {
+    for (long i = first_format(formats, start); i < formats.len; i++) {
+      TextFormatRange range = formats[i];
+      if (range.start >= end) break;
+      long from = range.start > start ? range.start : start;
+      long to = range.end < end ? range.end : end;
+      add_format(out, from + shift, to + shift, range.format);
+    }
+  }
+
+  static long first_format(TextFormatRange[] formats, long byte) {
+    long lo = 0, hi = formats.len;
+    while (lo < hi) {
+      long mid = lo + (hi - lo) / 2;
+      if (formats[mid].end <= byte) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+
+  static TextFormat format_at(TextFormatRange[] formats, long byte) {
+    long at = first_format(formats, byte);
+    if (at < formats.len && formats[at].start <= byte) return formats[at].format;
+    return TextFormat{};
+  }
+
+  static TextFormatRange[] splice_formats(TextFormatRange[] formats, long length, long from,
+    long to, long added, TextFormat insertion) {
+    TextFormatRange[] result = null;
+    copy_formats(&result, formats, 0, from, 0);
+    add_format(&result, from, from + added, insertion);
+    copy_formats(&result, formats, to, length, from + added - to);
+    return result;
+  }
+
+  static TextSpan[] text_spans(string value, TextFormatRange[] formats, long start, long end) {
+    TextSpan[] spans = null;
+    if (start >= end) return spans;
+    long cursor = start;
+    for (long i = first_format(formats, start); i < formats.len; i++) {
+      TextFormatRange range = formats[i];
+      if (range.start >= end) break;
+      if (cursor < range.start) {
+        spans.push(formatted_span(value.slice(cursor, range.start), TextFormat{}));
+        cursor = range.start;
+      }
+      long to = range.end < end ? range.end : end;
+      spans.push(formatted_span(value.slice(cursor, to), range.format));
+      cursor = to;
+    }
+    if (spans.len == 0) return spans;
+    if (cursor < end) spans.push(formatted_span(value.slice(cursor, end), TextFormat{}));
+    return spans;
+  }
+}

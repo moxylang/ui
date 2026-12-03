@@ -1,0 +1,117 @@
+#include "ui.mxy"
+using ui;
+
+ref struct ScrollItems { int count; }
+
+static Element item(string id, float width, float height) {
+  Element e = div();
+  e.id = id;
+  e.style.width = px(width);
+  e.style.height = px(height);
+  return e;
+}
+
+static bool close_to(float a, float b) { return fabsf(a - b) < 0.01f; }
+
+static void vertical() {
+  ScrollItems state = ScrollItems{ .count = 2 };
+  ScrollHandle handle = scroll_handle();
+  scroll_to_item(handle, 2);
+  Window window = test_window(100, 70, (Window window) => {
+    Element pane = div();
+    pane.id = "pane";
+    pane.style.padding = inset(4, 5);
+    float[] heights = [40.0f, 50.0f, 70.0f];
+    for i in 0..state.count { child(pane, item("item.\(i)", 60, heights[i])); }
+    return track_scroll(window, pane, handle);
+  })!;
+  assert(scroll_bounds(handle).x == 4 && scroll_bounds(handle).h == 60);
+  assert(scroll_child_count(handle) == 2 && scroll_item_bounds(handle, 2).is_err());
+  assert(scroll_offset(handle).y == 0 && scroll_max_offset(handle).y == 30);
+  state.count = 3;
+  invalidate(window);
+  test_refresh(window);
+  assert(scroll_child_count(handle) == 3 && scroll_max_offset(handle).y == 100);
+  assert(scroll_item_bounds(handle, 2).unwrap().y == 95);
+  assert(scroll_offset(handle).y == -90 && by_id(window.root, "item.2")!.bounds.y == 5);
+
+  scroll_to_item(handle, 1);
+  test_refresh(window);
+  assert(scroll_offset(handle).y == -40 && by_id(window.root, "item.1")!.bounds.y == 5);
+  scroll_to_item(handle, 1);
+  test_refresh(window);
+  assert(scroll_offset(handle).y == -40);
+  scroll_set_offset(handle, Point{ .y = -500 });
+  test_refresh(window);
+  assert(scroll_offset(handle).y == -100 && scroll_offset(handle).x == 0);
+
+  Event wheel = Event{ .kind = EventKind::Scroll, .at = Point{ .x = 20, .y = 20 },
+    .delta = Point{ .y = 5 } };
+  assert(input_pointer(window, 5, wheel) && input_pointer(window, 5, wheel));
+  invalidate(window);
+  test_refresh(window);
+  assert(scroll_offset(handle).y == -90);
+  scroll_to_end(handle);
+  test_refresh(window);
+  assert(scroll_offset(handle).y == -100);
+}
+
+static void reverse_row() {
+  ScrollHandle handle = scroll_handle();
+  Window window = test_window(100, 60, (Window window) => {
+    Element pane = row();
+    pane.id = "reverse";
+    pane.style.reverse = true;
+    children(pane, [item("first", 40, 40), item("second", 50, 40), item("third", 80, 40)]);
+    return track_scroll(window, pane, handle);
+  })!;
+  assert(scroll_max_offset(handle).x == 70 && scroll_offset(handle).x == 0);
+  scroll_to_item_start(handle, 1);
+  test_refresh(window);
+  assert(scroll_offset(handle).x == 40 && scroll_offset(handle).y == 0);
+  Bounds second = by_id(window.root, "second")!.bounds;
+  assert(second.x + second.w == 100);
+  scroll_to_end(handle);
+  test_refresh(window);
+  assert(scroll_offset(handle).x == 70 && by_id(window.root, "third")!.bounds.x == 0);
+}
+
+static void nested_block() {
+  ScrollHandle handle = scroll_handle();
+  Window window = test_window(120, 100, (Window window) => {
+    Element pane = block();
+    pane.id = "nested";
+    pane.style.height = px(60);
+    pane.style.padding = inset(4, 5);
+    children(pane, [item("first", 100, 40), item("last", 100, 50)]);
+    return child(block(), track_scroll(window, pane, handle));
+  })!;
+  Bounds view = scroll_bounds(handle);
+  assert(view.y == 5 && view.h == 50 && scroll_child_count(handle) == 2);
+  assert(scroll_item_bounds(handle, 1).unwrap().y == 45);
+  scroll_to_end(handle);
+  test_refresh(window);
+  Bounds last = by_id(window.root, "last")!.bounds;
+  assert(scroll_offset(handle).y < 0 && close_to(last.y + last.h, view.y + view.h));
+}
+
+static void overlay() {
+  ScrollHandle handle = scroll_handle();
+  Element pane = stack();
+  pane.id = "overlay";
+  pane.style.align = Align::Start;
+  child(pane, item("panel", 80, 120));
+  scroll_to_end(handle);
+  layout(track_scroll(null, pane, handle), bounds(0, 0, 100, 60), {});
+  assert(scroll_max_offset(handle).y == 60 && scroll_offset(handle).y == -60);
+  assert(pane.children[0].bounds.y == -60);
+  layout(pane, bounds(0, 0, 100, 60), {});
+  assert(scroll_offset(handle).y == -60);
+}
+
+void main() {
+  vertical();
+  reverse_row();
+  nested_block();
+  overlay();
+}

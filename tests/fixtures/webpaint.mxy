@@ -1,0 +1,97 @@
+#include "ui.mxy"
+using ui;
+#include "paintscene.mxy"
+
+static SurfaceStream texture_probe;
+static float previous_level = -1;
+
+static void draw_assets(Canvas frame, float level, double time) {
+  if (texture_probe == null) texture_probe = surface_stream();
+  if (previous_level != level) {
+    uint8_t[] first = [128,0,0,128, 128,0,0,128, 0,0,0,0, 128,0,0,128, 128,0,0,128];
+    uint8_t[] next = [0,128,128,128, 0,128,128,128, 0,0,0,0, 0,128,128,128, 0,128,128,128];
+    assert(present_surface(null, texture_probe, 2, 2, 12, level < 0.7f ? first : next));
+    if (level < 0.4f) mx_asset_forget("tests/assets/pixel.png");
+    previous_level = level;
+  }
+  Canvas clipped = frame;
+  clipped.clip = bounds(12, 490, 45, 45);
+  paint_image_at(clipped, "tests/assets/pixel.png", bounds(8, 492, 56, 48), 0, ImageFit::Cover, time);
+  paint_svg(frame, "tests/assets/vector.svg", bounds(76, 496, 72, 40), SvgStyle{ .fit = ImageFit::Contain });
+  paint_svg_data(frame, "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'>"
+    "<path d='M0 0h20v20H0z'/></svg>", bounds(156, 498, 30, 30), SvgStyle{
+    .fit = ImageFit::Contain, .tinted = true, .tint = rgb(0x2c6e64),
+    .transform = svg_transform(0.4f, 1, 1, Point{ .x = 4 }),
+  });
+  assert(paint_surface(frame, texture_probe, bounds(197, 501, 32, 32), 0, ImageFit::Stretch));
+  draw_image_style_scene(frame, 552);
+}
+
+void mxw_paint_frame(void *native, float width, float height, double time, float level) {
+  Bounds rect = bounds(0, 0, width, height);
+  Canvas frame = Canvas{ .native = native, .bounds = rect, .clip = rect, .opacity = 1, .time = time };
+  if (height == 72 || height == 74) {
+    paint_quad(frame, rect, Paint{ .fill = rgb(0xffffff) });
+    draw_paint_layers(frame, 0, height == 72);
+    return;
+  }
+  if (height == 76) {
+    paint_quad(frame, rect, Paint{ .fill = rgb(0xffffff) });
+    draw_surface_revisions(frame, 8);
+    return;
+  }
+  if (height == 78) {
+    draw_image_fit_scene(frame, 8);
+    return;
+  }
+  if (height == 82) {
+    paint_quad(frame, rect, Paint{ .fill = rgb(0xffffff) });
+    draw_underline_exclusions(frame, 8);
+    return;
+  }
+  if (height == 84) {
+    paint_quad(frame, rect, Paint{ .fill = rgb(0xffffff) });
+    mxp_text_rendering(native, (int)GrayscaleTextRendering);
+    paint_text(frame, "AA", 12.25f, 12, 34, Font::Regular, rgb(0));
+    mxp_text_rendering(native, (int)SubpixelTextRendering);
+    paint_text(frame, "AA", 92.25f, 12, 34, Font::Regular, rgb(0));
+    paint_quad(frame, bounds(109, 27, 5, 5), Paint{ .fill = rgb(0x245981) });
+    return;
+  }
+  draw_paint_scene(frame);
+  if (height == 532) {
+    draw_shadow_scene(frame);
+    draw_arc_scene(frame);
+    draw_stroke_scene(frame);
+    return;
+  }
+
+  FontFace face = FontFace{ .family = "Moxy Font Fixture", .features = "salt=1" };
+  TextSpan alternate = formatted_span("A", TextFormat{ .face = face, .size = 32, .color = rgb(0x07664b) });
+  GlyphLine shape = shape_line([alternate]);
+  assert(shape.glyphs.len == 1 && shape.glyphs[0].family == face.family);
+  assert(fabsf(shape.size.w - 28.8f) < 0.1f);
+  assert(fabsf(text_width("AA", 32, Font::Regular) - 38.4f) < 0.1f);
+
+  paint_quad(frame, bounds(0, 308, width, height - 308), Paint{ .fill = rgb(0xffffff) });
+  Canvas clipped = frame;
+  clipped.clip = bounds(12, 324, 19, 40);
+  paint_text(clipped, "AA", 12, 324, 32, Font::Regular, rgb(0xa82e1b));
+  paint_rich(frame, [alternate], 64, 324);
+  paint_quad(frame, bounds(86, 324, 22, 40), Paint{ .fill = rgb(0x245981) });
+
+  if (height < 480) {
+    draw_rich_decoration_scene(frame, 368);
+    return;
+  }
+  // These three distinct masks fill two atlas pages while only painting small clips.
+  clipped.clip = bounds(160, 428, 21, 18);
+  paint_text(clipped, "A", 90, -270, 900, Font::Regular, rgb(0xa82e1b));
+  clipped.clip = bounds(182, 428, 20, 18);
+  paint_text(clipped, "A", 90, -270, 901, Font::Regular, rgb(0x07664b));
+  clipped.clip = bounds(203, 428, 35, 18);
+  paint_text(clipped, "A", 90, -270, 902, Font::Regular, rgb(0x245981));
+  clipped.clip = bounds(220, 428, 8, 18);
+  paint_text(clipped, "A", 90, -270, 900, Font::Regular, rgb(0xa82e1b));
+  if (height >= 688) draw_assets(frame, level, time);
+}

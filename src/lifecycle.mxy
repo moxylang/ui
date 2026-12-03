@@ -1,0 +1,164 @@
+namespace ui {
+  enum QuitMode { LastWindowClosed, Explicit, PlatformDefault }
+
+  ref struct WindowCloseSubscription {
+    weak App app;
+    fn(App, int) listener;
+  }
+
+  Window[] app_windows(App? app) { return app != null ? app.windows : []; }
+
+  static void collect_stacked_window(void *context, int token) {
+    Window[] *items = (Window[] *)context;
+    Window? window = find_window(token);
+    if (window != null && !window.closed && (*items).index_of(window) < 0) (*items).push(window);
+  }
+
+  Result<Window[]> window_stack(App? app) {
+    if (app == null || app != running || app.stopping) return Err("The app is not running.");
+    Window[] stack = [];
+    if (app.headless != null) {
+      for window in app.windows {
+        if (!window.visible || window.closed) continue;
+        long index = stack.len;
+        while (index > 0 && stack[index - 1].stack_stamp < window.stack_stamp) index--;
+        stack.insert(index, window);
+      }
+    } else if (!mxp_window_stack(&stack, collect_stacked_window)) {
+      return Err("Window stacking order is unavailable.");
+    }
+    return Ok(stack);
+  }
+
+  Window? active_window(App? app) {
+    if (app == null) return null;
+    return app.active_window;
+  }
+
+  bool window_is_active(Window? window) { return window != null && window.active; }
+
+  bool supports_unfocused_windows(App? app) {
+    return app != null && app == running && !app.stopping &&
+      (app.headless != null || mxp_unfocused_windows_supported() != 0);
+  }
+
+  Signal? active_window_changes(App? app) {
+    if (app == null || app.stopping) return null;
+    if (app.activation_signal == null) {
+      app.reported_active_window = window_id(active_window(app));
+      app.activation_signal = signal();
+    }
+    return app.activation_signal;
+  }
+
+  Signal? window_activation_changes(Window? window) {
+    if (window == null || window.closed || window.id == 0) return null;
+    if (window.activation_signal == null) {
+      window.reported_activation = window.active;
+      window.activation_signal = signal();
+    }
+    return window.activation_signal;
+  }
+
+  static void schedule_activation(App? app) {
+    if (app == null || app.activation_task != 0 || app.stopping) return;
+    app.activation_task = after(0, () => {
+      app.activation_task = 0;
+      int current = window_id(active_window(app));
+      if (app.activation_signal != null && app.reported_active_window != current) {
+        app.reported_active_window = current;
+        emit(app.activation_signal);
+      }
+      Window[] windows = app.windows;
+      for window in windows {
+        if (app.activation_task != 0 || app.quit_requested) break;
+        if (window.activation_signal == null || window.reported_activation == window.active) continue;
+        window.reported_activation = window.active;
+        emit(window.activation_signal);
+      }
+    });
+  }
+
+  void on_window_should_close(Window? window, fn(Window) -> bool should_close) {
+    if (window != null && !window.closed) window.should_close = should_close;
+  }
+
+  static bool window_may_close(Window? window) {
+    if (window == null || window.closed || window.checking_close) return false;
+    fn(Window) -> bool decide = window.should_close;
+    if (decide == null) return true;
+    App? app = window.app;
+    begin_entities(app);
+    window.checking_close = true;
+    bool allowed = decide(window);
+    finish_entities(app);
+    window.checking_close = false;
+    return allowed && !window.closed;
+  }
+
+  bool request_window_close(Window? window) {
+    if (window == null || window.closed) return false;
+    if (window_may_close(window)) close_window(window);
+    return window.closed;
+  }
+
+  WindowCloseSubscription? on_window_closed(App? app, fn(App, int) listener) {
+    if (app == null || app.stopping || listener == null) return null;
+    WindowCloseSubscription subscription = WindowCloseSubscription{ .app = app, .listener = listener };
+    app.close_observers.push(subscription);
+    return subscription;
+  }
+
+  void unobserve_window_closed(WindowCloseSubscription subscription) {
+    if (subscription == null || subscription.listener == null) return;
+    subscription.listener = null;
+    App? app = subscription.app;
+    if (app == null) return;
+    long index = app.close_observers.index_of(subscription);
+    if (index >= 0) app.close_observers.remove(index);
+  }
+
+  static void notify_window_closed(App app, int id) {
+    WindowCloseSubscription[] observers = app.close_observers;
+    if (!observers.len) return;
+    queue_entity_effect(app, () => {
+      for observer in observers {
+        fn(App, int) listener = observer.listener;
+        if (listener != null) listener(app, id);
+      }
+    });
+  }
+
+  QuitMode quit_mode(App? app) {
+    return app != null ? app.quit_mode : QuitMode::LastWindowClosed;
+  }
+
+  static bool quits_on_last_window(App app) {
+    QuitMode mode = quit_mode(app);
+#ifdef __APPLE__
+    return mode == QuitMode::LastWindowClosed;
+#else
+    return mode != QuitMode::Explicit;
+#endif
+  }
+
+  static void schedule_window_quit(App app) {
+    if (app.stopping) return;
+    queue_entity_effect(app, () => {
+      if (!app.windows.len && quits_on_last_window(app)) quit();
+    });
+  }
+
+  void set_quit_mode(App? app, QuitMode mode) {
+    if (app == null || app.stopping) return;
+    app.quit_mode = mode;
+    if (app == running && app.loop_started && !app.windows.len) schedule_window_quit(app);
+  }
+
+  void quit() {
+    App? app = running;
+    if (app == null || app.stopping || app.quit_requested) return;
+    app.quit_requested = true;
+    if (app.loop_started && app.headless == null) mxp_quit();
+  }
+}

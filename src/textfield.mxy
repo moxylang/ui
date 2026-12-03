@@ -1,0 +1,125 @@
+namespace ui {
+  static Bounds field_box(Bounds rect) { return inset_bounds(rect, inset(11, 0)); }
+
+  static Bounds field_line(Bounds box) {
+    float height = 14 * 1.26f;
+    return bounds(box.x, box.y + (box.h - height) / 2, box.w, height);
+  }
+
+  static float field_caret(TextInput input, TextDisplay display, float width, bool active) {
+    float caret = mxp_text_offset(display.value, 14, 0, display.cursor);
+    float text = text_width(display.value, 14, Font::Regular);
+    input.offset = clamp(input.offset, 0, max(0, text - width + 2));
+    if (active && caret < input.offset) input.offset = caret;
+    if (active && caret - input.offset >= width - 1) input.offset = max(0, caret - width + 2);
+    return caret;
+  }
+
+  static void accessible_field(int token, TextInput input, Bounds outer, Bounds clip, bool active) {
+    bool marked = has_mark(input);
+    bool ime = false;
+#ifdef __APPLE__
+    ime = active;
+#endif
+    if (marked && !ime) return;
+    Bounds box = field_box(outer);
+    clip = intersect(clip, box);
+    Bounds line = field_line(box);
+    TextDisplay display = text_display(input);
+    float caret = field_caret(input, display, box.w, active);
+    float x = line.x - input.offset;
+    mxp_access_text_line(token, 0, display.value.len, display.value.len,
+      x, line.y, line.h, clip.x, clip.y, clip.w, clip.h, 0, display.value, null);
+#ifdef __APPLE__
+    if (ime) {
+      mxp_ime_anchor(token, x + caret, line.y, line.h, input.value, input.anchor, input.cursor);
+      mxp_ime_layout(token, display.value, marked);
+    }
+#else
+    (void)caret;
+#endif
+  }
+
+  static void draw_field(Canvas frame, TextInput input, string hint, int token, bool active,
+    ControlTheme theme) {
+    Bounds box = field_box(frame.bounds);
+    frame.clip = intersect(frame.clip, box);
+    Bounds line = field_line(box);
+    float size = 14, height = line.h, y = line.y;
+    TextDisplay display = text_display(input);
+    string shown = display.value;
+    float caret = field_caret(input, display, box.w, active);
+    float x = line.x - input.offset;
+    if (active && display.cursor != display.anchor) {
+      float at = mxp_text_offset(shown, size, 0, display.anchor);
+      paint_quad(frame, bounds(x + min(at, caret), y, max(1, max(at, caret) - min(at, caret)), height),
+        Paint{ .fill = (theme.accent & 0xffffff00u) | 55u, .radius = 2 });
+    }
+    if (shown.is_empty()) paint_text(frame, hint, x, y, size, Font::Regular, theme.quiet);
+    else paint_text(frame, shown, x, y, size, Font::Regular, theme.text);
+    if (active) {
+      paint_quad(frame, bounds(x + caret, y, 1, height), Paint{ .fill = theme.accent });
+      mxp_ime_anchor(token, x + caret, y, height, input.value, input.anchor, input.cursor);
+    }
+    if (display.mark_end > display.mark_start) {
+      float from = mxp_text_offset(shown, size, 0, display.mark_start);
+      float to = mxp_text_offset(shown, size, 0, display.mark_end);
+      paint_quad(frame, bounds(x + min(from, to), y + height, max(1, max(from, to) - min(from, to)), 1),
+        Paint{ .fill = theme.accent });
+    }
+  }
+
+  static Element text_control(string id, TextInput input, string hint,
+    ControlTheme theme, bool active, Role role, float height, fn(Canvas) draw) {
+    sync_text(input);
+    Element e = canvas(draw);
+    e.id = id;
+    e.focusable = true;
+    e.cursor = Cursor::Text;
+    e.style.height = px(height);
+    e.access = Accessibility{
+      .role = role, .label = hint, .value = input.value, .anchor = input.anchor, .caret = input.cursor,
+    };
+    e.style.paint = Paint{
+      .fill = theme.fill, .radius = 7, .border = 1, .stroke = active ? theme.accent : theme.stroke,
+    };
+    return e;
+  }
+
+  Element text_field(Window window, string id, TextInput input, string hint, ControlTheme theme) {
+    bool active = focused(window, id);
+    int token = window.token;
+    Element e = text_control(id, input, hint, theme, active, Role::TextField, 36,
+      (Canvas frame) => draw_field(frame, input, hint, token, active, theme));
+    e.access_text = (int token, Bounds outer, Bounds clip) =>
+      accessible_field(token, input, outer, clip, active);
+    e.drop_types = AcceptText;
+    // the window owns this element through its root, so the handlers hold it weakly
+    Observer owner = Observer{ .window = window };
+    e.on_drop = (Drop drop) => {
+      replace_selection(input, drop.value, false);
+      sync_owner_input_method(owner, id, input);
+      return true;
+    };
+    e.on_event = (Event event) => {
+      if (text_edit_event(input, event, false)) {
+        sync_owner_input_method(owner, id, input);
+        return true;
+      }
+      if (text_pointer(event) && !has_mark(input)) {
+        float x = event.at.x - field_box(event.bounds).x + input.offset;
+        long caret = mxp_text_hit(input.value, 14, 0, x);
+        int unit = selection_unit(input, event);
+        long word = caret;
+        if (unit == 2) word = word_hit(input.value, caret, 0, input.value.len, x,
+          (long at) => mxp_text_offset(input.value, 14, 0, at));
+        select_pointer(input, event, caret, word, unit);
+        sync_owner_input_method(owner, id, input);
+        return true;
+      }
+      if (event.kind == EventKind::Focus) sync_owner_input_method(owner, id, input);
+      return false;
+    };
+    return e;
+  }
+}

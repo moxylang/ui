@@ -1,0 +1,121 @@
+#include <string.h>
+
+namespace ui {
+  // Preserve the existing track limit on both sides of the explicit grid.
+  const int grid_track_limit = 10000;
+
+  struct GridRange { int start; int end; }
+  struct GridRun { GridRange range; int next; }
+  struct GridRuns { GridRun *runs; int used; int capacity; int reusable; }
+
+  struct GridStrip {
+    int first;
+    int cursor;
+    bool has_cursor;
+  }
+
+  struct GridCells {
+    GridStrip *strips;
+    int capacity;
+    int explicit_count;
+    int start;
+    int end;
+    int largest_span;
+  }
+
+  static int grid_min(int a, int b) { return a < b ? a : b; }
+  static int grid_max(int a, int b) { return a > b ? a : b; }
+  static int grid_limit(int value, int low, int high) { return grid_max(low, grid_min(value, high)); }
+
+  static int grid_run_alloc(GridRuns *storage) {
+    if (storage->reusable != 0) {
+      int index = storage->reusable;
+      storage->reusable = storage->runs[index].next;
+      return index;
+    }
+    if (storage->used == storage->capacity) {
+      int capacity = storage->capacity > 0 ? storage->capacity * 2 : 32;
+      GridRun *runs = (GridRun *)realloc(storage->runs, (size_t)capacity * sizeof(GridRun));
+      if (!runs) return 0;
+      storage->runs = runs;
+      storage->capacity = capacity;
+      if (storage->used == 0) storage->used = 1;
+    }
+    int index = storage->used;
+    storage->used++;
+    return index;
+  }
+
+  static bool grid_mark_run(GridRuns *storage, GridStrip *strip, GridRange range) {
+    GridRun *runs = storage->runs;
+    int before = 0, index = strip->first;
+    while (index != 0 && runs[index].range.end < range.start) {
+      before = index;
+      index = runs[index].next;
+    }
+    if (index == 0 || runs[index].range.start > range.end) {
+      int inserted = grid_run_alloc(storage);
+      if (inserted == 0) return false;
+      storage->runs[inserted] = GridRun{range, index};
+      if (before != 0) storage->runs[before].next = inserted;
+      else strip->first = inserted;
+      return true;
+    }
+
+    GridRun *combined = &runs[index];
+    combined->range.start = grid_min(combined->range.start, range.start);
+    combined->range.end = grid_max(combined->range.end, range.end);
+    while (combined->next != 0 && runs[combined->next].range.start <= combined->range.end) {
+      int next = combined->next;
+      combined->range.end = grid_max(combined->range.end, runs[next].range.end);
+      combined->next = runs[next].next;
+      runs[next].next = storage->reusable;
+      storage->reusable = next;
+    }
+    return true;
+  }
+
+  static bool grid_grow_cells(GridCells *cells, int end) {
+    int needed = end - cells->start;
+    if (needed > cells->capacity) {
+      int old_capacity = cells->capacity;
+      int capacity = grid_max(needed, grid_max(4, old_capacity * 2));
+      GridStrip *strips = (GridStrip *)realloc(cells->strips, (size_t)capacity * sizeof(GridStrip));
+      if (!strips) return false;
+      memset(&strips[old_capacity], 0, (size_t)(capacity - old_capacity) * sizeof(GridStrip));
+      cells->strips = strips;
+      cells->capacity = capacity;
+    }
+    cells->end = grid_max(cells->end, end);
+    return true;
+  }
+
+  static bool grid_mark_strips(GridCells *cells, GridRuns *storage, GridRange strips, GridRange range) {
+    if (!grid_grow_cells(cells, strips.end)) return false;
+    for (int i = strips.start; i < strips.end; i++) {
+      if (!grid_mark_run(storage, &cells->strips[i - cells->start], range)) return false;
+    }
+    return true;
+  }
+
+  static int grid_collision(GridCells *cross, GridRuns *storage, GridRange across, GridRange along) {
+    int next = along.start;
+    int limit = grid_min(across.end, cross->end);
+    for (int i = grid_max(across.start, cross->start); i < limit; i++) {
+      int run = cross->strips[i - cross->start].first;
+      while (run != 0 && storage->runs[run].range.start < along.end) {
+        GridRun cell = storage->runs[run];
+        next = grid_max(next, cell.range.end);
+        run = cell.next;
+      }
+    }
+    return next;
+  }
+
+  static int grid_occupied_strip(GridCells *cells, GridRange range) {
+    for (int i = grid_min(range.end, cells->end) - 1; i >= grid_max(range.start, cells->start); i--) {
+      if (cells->strips[i - cells->start].first != 0) return i + 1;
+    }
+    return range.start;
+  }
+}

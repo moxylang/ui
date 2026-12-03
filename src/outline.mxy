@@ -1,0 +1,55 @@
+#include <math.h>
+
+namespace ui {
+  // matches MxQuadOutline and QuadOutline in the native renderers
+  struct NativeQuadOutline {
+    Corners radii;
+    Insets widths;
+    int dashed;
+  }
+
+  static bool has_corner_radii(Corners radii) {
+    return radii.top_left > 0 || radii.top_right > 0 ||
+      radii.bottom_right > 0 || radii.bottom_left > 0;
+  }
+
+  static bool has_border_widths(Insets widths) {
+    return widths.top > 0 || widths.right > 0 || widths.bottom > 0 || widths.left > 0;
+  }
+
+  static Corners clamped_radii(Corners radii, Bounds rect) {
+    float limit = max(0, min(rect.w, rect.h)) * 0.5f;
+    return Corners{ .top_left = clamp(radii.top_left, 0, limit),
+      .top_right = clamp(radii.top_right, 0, limit),
+      .bottom_right = clamp(radii.bottom_right, 0, limit),
+      .bottom_left = clamp(radii.bottom_left, 0, limit) };
+  }
+
+  static Corners quad_corner_radii(Bounds rect, Paint paint) {
+    Corners radii = paint.corner_radii;
+    if (!has_corner_radii(radii)) {
+      radii = Corners{ .top_left = paint.radius, .top_right = paint.radius,
+        .bottom_right = paint.radius, .bottom_left = paint.radius };
+    }
+    return clamped_radii(radii, rect);
+  }
+
+  static NativeQuadOutline quad_outline(Bounds rect, Paint paint) {
+    Insets widths = has_border_widths(paint.border_widths) ? paint.border_widths
+      : inset(paint.border, paint.border);
+    widths = Insets{ .top = clamp(widths.top, 0, rect.h), .right = clamp(widths.right, 0, rect.w),
+      .bottom = clamp(widths.bottom, 0, rect.h), .left = clamp(widths.left, 0, rect.w) };
+    return NativeQuadOutline{ .radii = quad_corner_radii(rect, paint), .widths = widths,
+      .dashed = paint.border_style == BorderStyle::Dashed };
+  }
+
+  static void paint_outline_quad(Canvas canvas, Bounds rect, Paint paint) {
+    if (!canvas.native || canvas.opacity <= 0 || rect.w <= 0 || rect.h <= 0 ||
+        canvas.clip.w <= 0 || canvas.clip.h <= 0) return;
+    Bounds visible = intersect(rect, canvas.clip);
+    if (visible.w <= 0 || visible.h <= 0) return;
+    NativeQuadOutline outline = quad_outline(rect, paint);
+    NativeShapePaint shape = shape_paint(canvas, rect, paint);
+    mxp_outline_quad(canvas.native, &shape, &outline);
+  }
+}

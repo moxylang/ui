@@ -1,0 +1,54 @@
+bool mx_svg_visible(const float *rect, const float *clip, const float *transform) {
+  float x = rect[0], y = rect[1], w = rect[2], h = rect[3];
+  if (transform) {
+    float half_x = (fabsf(transform[0]) * w + fabsf(transform[2]) * h) * 0.5f;
+    float half_y = (fabsf(transform[1]) * w + fabsf(transform[3]) * h) * 0.5f;
+    x += w * 0.5f + transform[4] - half_x;
+    y += h * 0.5f + transform[5] - half_y;
+    w = half_x * 2;
+    h = half_y * 2;
+  }
+  return isfinite(x) && isfinite(y) && isfinite(w) && isfinite(h) &&
+    x < clip[0] + clip[2] && x + w > clip[0] && y < clip[1] + clip[3] && y + h > clip[1];
+}
+
+void mx_svg_size(float width, float height, float scale, const float *transform,
+  uint32_t *dimensions) {
+  if (transform) {
+    float x = hypotf(transform[0], transform[1]);
+    float y = hypotf(transform[2], transform[3]);
+    scale *= fmaxf(1, fmaxf(x, y));
+  }
+  float factor = fminf(fmaxf(scale, 1) * 2, 4096 / fmaxf(width, height));
+  dimensions[0] = (uint32_t)fminf(4096, fmaxf(1, roundf(width * factor)));
+  dimensions[1] = (uint32_t)fminf(4096, fmaxf(1, roundf(height * factor)));
+}
+
+void mx_svg_viewport(int fit, float width, float height, float *viewport) {
+  bool logical = (fit == 3 || fit == 4) && isfinite(width) && isfinite(height) && width > 0 && height > 0;
+  viewport[0] = logical ? width : 0;
+  viewport[1] = logical ? height : 0;
+}
+
+void mx_svg_raster_fit(uint32_t width, uint32_t height, int fit, const float *viewport,
+  float source_width, float source_height, float *placement) {
+  float w = viewport[0], h = viewport[1];
+  if (w == 0 && h == 0) {
+    w = width;
+    h = height;
+  }
+  float x = w / source_width, y = h / source_height;
+  switch (fit) {
+    case 1: x = y = fminf(x, y); break;
+    case 2: x = y = fmaxf(x, y); break;
+    case 3: x = y = fminf(1, fminf(x, y)); break;
+    case 4: x = y = 1; break;
+  }
+  // Intrinsic fit uses logical dimensions before scaling to the raster pixels.
+  x *= (float)width / w;
+  y *= (float)height / h;
+  placement[0] = x;
+  placement[1] = y;
+  placement[2] = fit == 4 ? 0 : (width - source_width * x) * 0.5f;
+  placement[3] = fit == 4 ? 0 : (height - source_height * y) * 0.5f;
+}

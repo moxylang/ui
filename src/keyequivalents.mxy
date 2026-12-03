@@ -1,0 +1,95 @@
+namespace ui {
+  struct KeyEquivalent {
+    Keystroke stroke;
+    Keystroke display;
+  }
+
+  struct TestKeyEquivalent {
+    Keystroke authored;
+    KeyEquivalent equivalent;
+  }
+
+  Keystroke equivalent_keystroke(string name, int modifiers) {
+    Keystroke stroke = logical_keystroke(name, modifiers);
+    stroke.use_key_equivalents = true;
+    return stroke;
+  }
+
+  KeyEquivalent key_equivalent(App? app, Keystroke authored) {
+    authored.use_key_equivalents = false;
+    KeyEquivalent fallback = KeyEquivalent{ .stroke = authored, .display = authored };
+    if (app == null || authored.name == null) return fallback;
+    if (app.headless != null) {
+      for item in app.test_key_equivalents {
+        if (item.authored.name == authored.name && item.authored.modifiers == authored.modifiers)
+          return item.equivalent;
+      }
+      return fallback;
+    }
+#if defined(__APPLE__) || defined(_WIN32)
+    if (app != running || app.stopping || utf8_width(authored.name, 0) != authored.name.len)
+      return fallback;
+    char matched[24] = {0};
+    char label[24] = {0};
+    int modifiers = authored.modifiers;
+    if (mxp_key_equivalent(app.keyboard_layout.id, authored.name, authored.modifiers,
+        matched, label, 24, &modifiers) != 0) {
+      int display_modifiers = authored.modifiers;
+#ifdef _WIN32
+      display_modifiers = modifiers;
+#endif
+      return KeyEquivalent{ .stroke = logical_keystroke(string(matched), modifiers),
+        .display = logical_keystroke(string(label), display_modifiers) };
+    }
+#endif
+    return fallback;
+  }
+
+  static Keystroke[] resolve_key_sequence(App? app, Keystroke[] sequence) {
+    for stroke in sequence {
+      if (stroke.use_key_equivalents) {
+        Keystroke[] resolved = [];
+        for key in sequence {
+          resolved.push(key.use_key_equivalents ? key_equivalent(app, key).stroke : key);
+        }
+        return resolved;
+      }
+    }
+    return null;
+  }
+
+  static bool refresh_equivalent_bindings(App app, KeyBinding[] *bindings) {
+    bool changed = false;
+    for i, binding in *bindings {
+      if (binding.resolved == null) continue;
+      Keystroke[] resolved = resolve_key_sequence(app, binding.sequence);
+      if (resolved == binding.resolved) continue;
+      binding.resolved = resolved;
+      (*bindings)[i] = binding;
+      changed = true;
+    }
+    return changed;
+  }
+
+  static void refresh_key_equivalents(App app) {
+    bool changed = refresh_equivalent_bindings(app, &app.key_bindings);
+    if (refresh_equivalent_bindings(app, &app.configured_keys)) changed = true;
+    for window in app.windows {
+      if (refresh_equivalent_bindings(app, &window.key_bindings)) changed = true;
+    }
+    if (!changed) return;
+    app.keymap_revision++;
+    // settle pending prefixes through the normal replay path outside the native notification
+    after(0, () => {
+      for window in app.windows { sync_keymap(window); invalidate(window); }
+    });
+  }
+
+  bool test_set_key_equivalents(App? app, TestKeyEquivalent[] equivalents) {
+    if (app == null || app != running || app.headless == null || app.stopping || app.quit_requested)
+      return false;
+    app.test_key_equivalents = equivalents;
+    refresh_key_equivalents(app);
+    return true;
+  }
+}

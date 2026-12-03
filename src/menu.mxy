@@ -1,0 +1,125 @@
+namespace ui {
+  enum MenuKind { Submenu, CommandItem, Separator }
+
+  struct MenuItem {
+    MenuKind kind;
+    string title;
+    Action command;
+    MenuItem[] items;
+  }
+
+  struct Menu { string title; MenuItem[] items; }
+
+  MenuItem menu_action(string title, Action command) {
+    return MenuItem{ .kind = MenuKind::CommandItem, .title = title, .command = command };
+  }
+
+  MenuItem menu_separator() { return MenuItem{ .kind = MenuKind::Separator }; }
+
+  MenuItem submenu(string title, MenuItem[] items) {
+    return MenuItem{ .kind = MenuKind::Submenu, .title = title, .items = items };
+  }
+
+  Menu[] app_menus(App? app) { return app != null ? app.menus : []; }
+
+  bool native_app_menus() {
+#ifdef __APPLE__
+    return !headless_running() && mxp_menu_supported() != 0;
+#else
+    return false;
+#endif
+  }
+
+  static bool valid_menu(MenuItem[] items, int depth) {
+    if (depth > 32) return false;
+    for item in items {
+      match item.kind {
+        MenuKind::Separator => {},
+        MenuKind::CommandItem => {
+          if (item.title.is_empty() || item.command.name.is_empty()) return false;
+        },
+        MenuKind::Submenu => {
+          if (item.title.is_empty() || !valid_menu(item.items, depth + 1)) return false;
+        },
+      }
+    }
+    return true;
+  }
+
+#ifdef __APPLE__
+  static int system_menu_action(int token, int item, uint64_t revision, int activate) {
+    App? app = running;
+    if (app == null || app.stopping || revision != app.menu_revision ||
+        item <= 0 || item > app.native_menu_actions.len) return 0;
+    Window? window = find_window(token);
+    Action command = app.native_menu_actions[item - 1];
+    if (!action_available(window, command.name)) return 0;
+    if (!activate) return 1;
+    begin_entities(app);
+    defer finish_entities(app);
+    return dispatch_action(window, command) ? 1 : 0;
+  }
+
+  static bool append_native_menu(void *build, int parent, MenuItem[] entries, Action[] *commands) {
+    for item in entries {
+      int command = 0;
+      if (item.kind == MenuKind::CommandItem) {
+        (*commands).push(item.command);
+        command = (int)(*commands).len;
+      }
+      int index = mxp_menu_add(build, parent, item.title, (int)item.kind, command);
+      if (index < 0) return false;
+      if (item.kind == MenuKind::Submenu && !append_native_menu(build, index, item.items, commands))
+        return false;
+    }
+    return true;
+  }
+
+  static bool publish_native_menus(App app, Menu[] menus) {
+    void *build = mxp_menu_begin();
+    if (build == null) return false;
+    Action[] commands;
+    for group in menus {
+      int index = mxp_menu_add(build, 0, group.title, (int)MenuKind::Submenu, 0);
+      if (index < 0 || !append_native_menu(build, index, group.items, &commands)) {
+        mxp_menu_end(build, 0, null, 0);
+        return false;
+      }
+    }
+    app.menu_revision++;
+    app.native_menu_actions = commands;
+    mxp_menu_end(build, app.menu_revision, system_menu_action, 1);
+    return true;
+  }
+#endif
+
+  bool set_menus(App? app, Menu[] menus) {
+    if (app == null || app.stopping) return false;
+    for group in menus {
+      if (group.title.is_empty() || !valid_menu(group.items, 0)) return false;
+    }
+#ifdef __APPLE__
+    if (app == running && native_app_menus() && !publish_native_menus(app, menus)) return false;
+#endif
+    app.menus = menus;
+    for window in app.windows { invalidate(window); }
+    return true;
+  }
+
+  static Element[] menu_scope(Window window, string id) {
+    Element[] path;
+    if (window == null || window.closed || window.root == null) return path;
+    if (id != null && action_path(window.root, id, &path)) return path;
+    return [window.root];
+  }
+
+  bool menu_item_available(Window window, MenuItem item, string scope) {
+    if (item.kind != MenuKind::CommandItem) return false;
+    return listens(menu_scope(window, scope), item.command.name);
+  }
+
+  bool invoke_menu_item(Window? window, MenuItem item, string scope) {
+    return item.kind == MenuKind::CommandItem && window != null && !window.closed &&
+      dispatch_path(window, menu_scope(window, scope), item.command);
+  }
+}

@@ -1,0 +1,104 @@
+namespace ui {
+  enum PointerPhase { Capture, Bubble }
+
+  struct PointerEvent {
+    Event input;
+    string target;
+    string current;
+    PointerPhase phase;
+  }
+
+  struct PointerResponse {
+    bool stop;
+    bool prevent_default;
+  }
+
+  struct PointerListener {
+    EventKind kind;
+    PointerPhase phase;
+    fn(Window, PointerEvent) -> PointerResponse handle;
+  }
+
+  static int pointer_click_count(Window window, Event event) {
+    if (event.key <= 0) return 0;
+    if (event.kind == EventKind::Up) {
+      int count = window.button_presses.get_or(event.key, 0);
+      if (count > 0) window.button_presses[event.key] = 0;
+      if (event.click_count > 0) return event.click_count;
+      return count > 0 ? count : 1;
+    }
+    double now = window.token != 0 ? mxp_now() : test_window_time(window);
+    ClickSequence last = window.clicks;
+    bool consecutive = last.button == event.key && window.button_presses.get_or(event.key, 0) == 0 &&
+      now >= last.time && now - last.time <= 0.5 &&
+      fabsf(last.at.x - event.at.x) <= 4 && fabsf(last.at.y - event.at.y) <= 4;
+    int count = event.click_count > 0 ? event.click_count : consecutive ? last.count + 1 : 1;
+    window.clicks = ClickSequence{ .at = event.at, .time = now, .button = event.key, .count = count };
+    window.button_presses[event.key] = count;
+    return count;
+  }
+
+  Element on_pointer(Element element, EventKind kind, PointerPhase phase,
+    fn(Window, PointerEvent) -> PointerResponse handle) {
+    if (element != null && handle != null && (kind == EventKind::Move || kind == EventKind::Down ||
+        kind == EventKind::Up || kind == EventKind::Scroll))
+      element.pointer_listeners.push(PointerListener{ .kind = kind, .phase = phase, .handle = handle });
+    return element;
+  }
+
+  static bool deliver_pointer(Window window, Element element, PointerEvent event,
+    PointerResponse *response) {
+    if (element.disabled) return false;
+    event.current = element.id;
+    event.input.bounds = element.bounds;
+    for listener in element.pointer_listeners {
+      if (listener.kind != event.input.kind || listener.phase != event.phase) continue;
+      event.input.default_prevented = response->prevent_default;
+      PointerResponse reply = listener.handle(window, event);
+      response->prevent_default |= reply.prevent_default;
+      response->stop = reply.stop;
+      if (response->stop || window.closed) return true;
+    }
+    return false;
+  }
+
+  // hit paths are stored leaf first, including the logical parents of deferred elements
+  static PointerResponse dispatch_pointer(Window window, Element[] path, int first, Event input) {
+    PointerResponse response = PointerResponse{ .prevent_default = input.default_prevented };
+    if (first >= path.len) return response;
+    PointerEvent event = PointerEvent{ .input = input, .target = path[first].id,
+      .phase = PointerPhase::Capture };
+    for (int i = path.len - 1; i >= first; i--) {
+      if (deliver_pointer(window, path[i], event, &response)) return response;
+    }
+    event.phase = PointerPhase::Bubble;
+    for i in first..path.len {
+      if (deliver_pointer(window, path[i], event, &response)) return response;
+    }
+    return response;
+  }
+
+  static PointerResponse route_pointer(Window window, Element[] path, Element? scrollbar,
+    string pressed, Event event, Element *captured) {
+    if (scrollbar == null && pressed == null) return dispatch_pointer(window, path, 0, event);
+    for i, element in path {
+      if (element == scrollbar || (pressed != null && element.id == pressed && !element.disabled)) {
+        if (element != scrollbar) {
+          *captured = element;
+          event.pointer_captured = true;
+        }
+        return dispatch_pointer(window, path, i, event);
+      }
+    }
+    if (pressed != null) {
+      Element[] ancestry = [];
+      if (action_path(window.root, pressed, &ancestry)) {
+        *captured = ancestry.last();
+        event.pointer_captured = true;
+        ancestry.reverse();
+        return dispatch_pointer(window, ancestry, 0, event);
+      }
+    }
+    return dispatch_pointer(window, path, 0, event);
+  }
+}

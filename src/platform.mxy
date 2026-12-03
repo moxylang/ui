@@ -1,0 +1,172 @@
+#include <stdint.h>
+
+extern const char *mxp_backend(void);
+extern int mxp_primary_modifier(void);
+extern void mxp_prepare(void);
+extern int mxp_watch_work(void (*ready)(void));
+extern void mxp_wake(void);
+extern double mxp_now(void);
+extern void mxp_shutdown(void);
+extern int mxp_run_loop(int manual_lifetime);
+extern void mxp_quit(void);
+extern int mxp_open_placed(int token, const char *title, float width, float height,
+  float min_width, float min_height, const void *placement, void (*draw)(int, void *, float, float, double),
+  int (*event)(int, int, float, float, float, float, int, int, const char *),
+  int (*access)(int, const char *, int, const char *, long, long));
+extern int mxp_window_geometry(int token, void *geometry);
+extern int mxp_window_placement_supported(void);
+extern int mxp_window_mode(int token);
+extern int mxp_window_mode_supported(int token, int mode);
+extern int mxp_set_window_mode(int token, int mode);
+extern int mxp_resize_window(int token, float width, float height);
+extern int mxp_set_window_title(int token, const char *title);
+extern int mxp_transparent_windows_supported(void);
+extern int mxp_blurred_windows_supported(void);
+extern int mxp_window_background_supported(int token, int background);
+extern int mxp_set_window_background(int token, int background);
+extern void mxp_close(int token);
+extern int mxp_client_titlebar_supported(void);
+extern int mxp_window_chrome(int token, void *insets);
+extern int mxp_window_color_space_supported(int color_space);
+extern int mxp_window_action(int token, int action);
+extern int mxp_window_minimize_supported(int token);
+extern int mxp_minimize_window(int token);
+extern int mxp_unfocused_windows_supported(void);
+extern int mxp_window_stack(void *context, void (*emit)(void *, int));
+extern void mxp_show(int token);
+extern void mxp_redraw(int token);
+extern void mxp_schedule_frame(int token);
+extern void mxp_animate(int token, int active);
+extern void mxp_cursor(int token, int cursor);
+extern int mxp_drag_supported(void);
+extern int mxp_drag_export(int token, const char *text, const char *file);
+extern void mxp_clipboard_write(const char *text);
+extern const char *mxp_clipboard_read(void);
+extern void mxp_displays(void *context, void (*emit)(void *, const void *));
+extern uint64_t mxp_window_display(int token);
+extern void mxp_watch_displays(void (*changed)(void));
+extern void mxp_watch_keyboard_layout(void (*receive)(const char *, const char *));
+extern int mxp_key_equivalent(const char *layout, const char *key, int modifiers,
+  char *matched, char *label, int capacity, int *match_modifiers);
+extern int mxp_appearance();
+extern void mxp_watch_appearance(void (*changed)(void));
+extern void mxp_set_appearance(int appearance);
+extern int mxp_power_mode(void);
+extern void mxp_watch_power(void (*changed)(void));
+extern void mxp_watch_system_sleep(void (*receive)(int));
+extern void mxp_inhibit_idle_sleep(int request, const char *reason,
+  void (*complete)(int, void *, const char *));
+extern void mxp_cancel_idle_sleep(int request);
+extern void mxp_release_idle_sleep(void *handle);
+extern int mxp_idle_sleep_active(void *handle);
+extern int mxp_open_url(const char *url);
+extern int mxp_open_with_system(const char *path);
+extern int mxp_reveal_path(const char *path);
+extern int mxp_menu_supported(void);
+extern void *mxp_menu_begin(void);
+extern int mxp_menu_add(void *build, int parent, const char *title, int kind, int command);
+extern void mxp_menu_end(void *build, uint64_t revision,
+  int (*callback)(int, int, uint64_t, int), int publish);
+extern void *mxp_dock_menu_begin(void);
+extern void mxp_dock_menu_end(void *build, uint64_t revision,
+  int (*callback)(int, int, uint64_t, int), int publish);
+extern int mxp_taskbar_supported(void);
+extern int mxp_taskbar_app_id(const char *id);
+extern int mxp_taskbar_add(void *build, const char *title, int command);
+extern int mxp_taskbar_end(void *build, int publish);
+extern int mxp_prompt_paths(int token, int request, int flags, const char *title,
+  const char *directory, const char *name, void (*result)(int, int, const char *));
+extern void mxp_cancel_path_prompt(int request);
+extern int mxp_prompt_mixed_paths(void);
+
+extern void mxp_layer_begin(void *frame);
+extern void mxp_layer_end(void *frame);
+extern void mxp_quad(void *frame, float x, float y, float w, float h,
+  float cx, float cy, float cw, float ch, uint32_t top, uint32_t bottom, float radius,
+  float border, uint32_t stroke, float opacity, int axis);
+extern void mxp_fill_quad(void *frame, const void *shape);
+extern void mxp_outline_quad(void *frame, const void *shape, const void *outline);
+extern void mxp_box_shadow(void *frame, const void *shadow);
+extern void mxp_text_decoration(void *frame, float x, float y, float width,
+  float cx, float cy, float cw, float ch, uint32_t color, float thickness, float opacity, int wavy);
+extern void mxp_text_decoration_excluding(void *frame, float x, float y, float width,
+  float cx, float cy, float cw, float ch, uint32_t color, float thickness, float opacity, int wavy,
+  const void *exclusions, size_t count);
+extern float mxp_text_width(const char *text, float size, int font);
+extern float mxp_text_min_width(const char *text, float size, int font);
+extern float mxp_text_height(const char *text, float size, int font);
+extern float mxp_text_baseline(const char *text, float size, int font);
+extern int mxp_subpixel_text_supported(int token);
+extern int mxp_default_text_rendering(void);
+extern void mxp_text_rendering(void *frame, int mode);
+extern void mxp_text(void *frame, const char *text, float x, float y, float size, int font,
+  uint32_t color, float cx, float cy, float cw, float ch, float opacity);
+extern int mxp_font_file(const char *path);
+extern int mxp_font_data(const void *data, long length);
+extern void mxp_font_families(void (*emit)(void *, const char *), void *context);
+extern void mxp_font_metrics(float size, int font, const char *family, int weight, int slant,
+  const char *fallbacks, void *metrics);
+extern uint64_t mxp_font_resolve(int font, const char *family, int weight, int slant,
+  const char *fallbacks, void (*emit)(void *, const char *), void *context);
+extern void mxp_resolved_font_metrics(uint64_t face, float size, void *metrics);
+extern void mxp_glyph_for_char(uint64_t face, uint32_t scalar, float size, void *metrics);
+extern void *mxp_rich_new(void);
+extern int mxp_paragraph_direction(const char *text);
+extern void mxp_rich_direction(void *line, int direction);
+extern void mxp_rich_add(void *line, const char *text, float size, int font, uint32_t color,
+  int effects, const char *family, int weight, int slant, const char *fallbacks, const char *features);
+extern void mxp_rich_size(void *line, float *width, float *height, float *baseline);
+extern void mxp_rich_glyphs(void *line, void (*emit)(void *, const void *, const char *), void *context);
+extern void mxp_rich_wrap(void *line, float width, void (*emit)(void *, long), void *context);
+extern long mxp_rich_hit(void *line, float x);
+extern float mxp_rich_offset(void *line, long byte);
+extern void mxp_rich_ranges(void *line, long start, long end, void (*emit)(void *, float, float),
+  void *context);
+extern void mxp_rich_paint(void *line, void *frame, float x, float y, float cx, float cy, float cw,
+  float ch, float opacity);
+extern void mxp_rich_free(void *line);
+extern long mxp_text_step(const char *text, long byte, int direction);
+extern long mxp_text_word(const char *text, long byte, int direction);
+extern void mxp_word_at(const char *text, long byte, long *from, long *to);
+extern long mxp_text_hit(const char *text, float size, int font, float x);
+extern float mxp_text_offset(const char *text, float size, int font, long byte);
+extern void mxp_ime_anchor(int token, float x, float y, float height, const char *text, long start, long end);
+#ifdef __APPLE__
+extern void mxp_ime_layout(int token, const char *display, int marked);
+extern void mxp_ime_update(int token, const char *text, long start, long end, int marked);
+#endif
+
+struct NativeMarkEdit {
+  const char *text;
+  int replace_start;
+  int replace_end;
+  int select_start;
+  int select_end;
+  int mark_start;
+  int mark_end;
+}
+extern void mxp_ime_enable(int token, int active);
+extern unsigned int mxp_path_begin(void *frame);
+extern void mxp_path_edge(void *frame, float x, float y, float next_x, float next_y);
+extern void mxp_path_end(void *frame, unsigned int start, float x, float y, float width, float height,
+  float cx, float cy, float cw, float ch, uint32_t first, uint32_t second, uint32_t stroke,
+  float stroke_width, float opacity, int axis, int rule);
+extern void mxp_fill_path(void *frame, unsigned int start, const void *shape, int rule);
+extern int mxp_svg(void *frame, const char *source, int inline_data, float x, float y,
+  float width, float height, float cx, float cy, float cw, float ch, float radius,
+  float opacity, int fit, int tinted, uint32_t tint, const float *transform);
+extern long mxp_text_break(const char *text, float size, int font, float width);
+extern void mxp_after(int token, double seconds, void (*run)(int));
+extern void mxp_access_begin(int token);
+extern int mxp_access_text_geometry(int token);
+extern void mxp_access_text_line(int token, long start, long end, long next,
+  float x, float y, float height, float cx, float cy, float cw, float ch, int upstream,
+  const char *text, void *shape);
+extern void mxp_access_add(int token, const char *id, const char *parent, int role, const char *label,
+  const char *value, float x, float y, float w, float h, int focused, int focusable,
+  int disabled, long anchor, long caret);
+extern void mxp_access_end(int token);
+extern int mxp_snapshot(const char *path, int width, int height,
+  void (*draw)(int, void *, float, float, double));
+extern int mxp_snapshot_color_space(const char *path, int width, int height, int color_space,
+  void (*draw)(int, void *, float, float, double));

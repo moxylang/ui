@@ -1,0 +1,282 @@
+#include <math.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct MxSceneDraw {
+  float left;
+  float top;
+  float right;
+  float bottom;
+  uint64_t texture;
+  size_t index;
+  size_t layer;
+  bool lcd;
+}
+
+struct MxLayers {
+  size_t depth;
+  size_t *stack;
+  size_t stack_capacity;
+  size_t next;
+  size_t count;
+  size_t capacity;
+  MxSceneDraw *draws;
+  size_t *order;
+}
+
+static size_t mx_scene_capacity(size_t capacity, size_t stride) {
+  if (capacity > SIZE_MAX / stride / 2) abort();
+  return capacity ? capacity * 2 : 32;
+}
+
+static void *mx_scene_resize(void *storage, size_t count, size_t stride) {
+  void *next = realloc(storage, count * stride);
+  if (next == null) abort();
+  return next;
+}
+
+MxLayers *mx_layers_new() {
+  return (MxLayers *)calloc(1, sizeof(MxLayers));
+}
+
+void mx_layers_free(MxLayers *layers) {
+  if (layers == null) return;
+  free(layers->stack);
+  free(layers->draws);
+  free(layers->order);
+  free(layers);
+}
+
+void mx_layers_reset(MxLayers *layers) {
+  layers->depth = 0;
+  layers->next = 0;
+  layers->count = 0;
+}
+
+bool mx_layers_active(const MxLayers *layers) {
+  return layers->depth != 0;
+}
+
+void mx_layers_begin(MxLayers *layers) {
+  if (layers->depth == 0) mx_layers_reset(layers);
+  if (layers->depth == layers->stack_capacity) {
+    layers->stack_capacity = mx_scene_capacity(layers->stack_capacity, sizeof(size_t));
+    layers->stack = (size_t *)mx_scene_resize(layers->stack, layers->stack_capacity, sizeof(size_t));
+  }
+  layers->stack[layers->depth++] = layers->next++;
+}
+
+void mx_layers_record(MxLayers *layers, const float *rect, const float *clip,
+                      const float *params, uint64_t texture) {
+  if (layers->depth == 0) return;
+  if (layers->count == layers->capacity) {
+    layers->capacity = mx_scene_capacity(layers->capacity, sizeof(MxSceneDraw));
+    layers->draws = (MxSceneDraw *)mx_scene_resize(layers->draws, layers->capacity, sizeof(MxSceneDraw));
+    layers->order = (size_t *)mx_scene_resize(layers->order, layers->capacity, sizeof(size_t));
+  }
+  MxSceneDraw draw = MxSceneDraw{ .texture = texture, .index = layers->count,
+    .layer = layers->stack[layers->depth - 1], .lcd = params[3] == 12.0f };
+  bool tiled = params[3] == 3.0f && params[0] == 1.0f;
+  bool transformed = (params[3] == 4.0f || params[3] == 6.0f) && params[2] == 1.0f;
+  if (transformed) rect = clip;
+  draw.left = tiled ? clip[0] : fmaxf(rect[0], clip[0]);
+  draw.top = tiled ? clip[1] : fmaxf(rect[1], clip[1]);
+  draw.right = tiled ? clip[2] : fminf(rect[0] + rect[2], clip[0] + clip[2]);
+  draw.bottom = tiled ? clip[3] : fminf(rect[1] + rect[3], clip[1] + clip[3]);
+
+  // Tiled paths store endpoints in the clip. Transformed sprites can paint across the clip.
+  bool finite = isfinite(draw.left) && isfinite(draw.top) &&
+    isfinite(draw.right) && isfinite(draw.bottom);
+  for i in 0..4 { finite = finite && isfinite(rect[i]) && isfinite(clip[i]); }
+  if (!finite) {
+    draw.left = -INFINITY;
+    draw.top = -INFINITY;
+    draw.right = INFINITY;
+    draw.bottom = INFINITY;
+  }
+  layers->draws[layers->count++] = draw;
+}
+
+static int mx_scene_compare(const void *first, const void *second) {
+  const MxSceneDraw *a = (const MxSceneDraw *)first;
+  const MxSceneDraw *b = (const MxSceneDraw *)second;
+  if (a->layer != b->layer) return a->layer < b->layer ? -1 : 1;
+  return (a->index > b->index) - (a->index < b->index);
+}
+
+static bool mx_scene_overlaps(MxSceneDraw a, MxSceneDraw b) {
+  return fmaxf(a.left, b.left) < fminf(a.right, b.right) &&
+    fmaxf(a.top, b.top) < fminf(a.bottom, b.bottom);
+}
+
+size_t mx_layers_end(MxLayers *layers, const size_t **indices) {
+  *indices = null;
+  if (layers->depth == 0 || --layers->depth != 0 || layers->count == 0) return 0;
+  if (layers->next > 1) qsort(layers->draws, layers->count, sizeof(MxSceneDraw), mx_scene_compare);
+  for end in 1..layers->count {
+    MxSceneDraw item = layers->draws[end];
+    if (item.texture == 0) continue;
+    size_t first = end > 32 ? end - 32 : 0;
+    size_t at = end;
+    while (at > first) {
+      MxSceneDraw previous = layers->draws[at - 1];
+      if (previous.layer != item.layer) break;
+      if (previous.texture == item.texture && previous.lcd == item.lcd) {
+        memmove(layers->draws + at + 1, layers->draws + at, (end - at) * sizeof(MxSceneDraw));
+        layers->draws[at] = item;
+        break;
+      }
+      if (mx_scene_overlaps(previous, item)) break;
+      at--;
+    }
+  }
+  for i in 0..layers->count { layers->order[i] = layers->draws[i].index; }
+  *indices = layers->order;
+  return layers->count;
+}
+
+bool mx_scene_can_batch(uint64_t prior, uint64_t incoming, bool prior_lcd, bool incoming_lcd) {
+  return prior_lcd == incoming_lcd && (incoming == 0 || prior == 0 || incoming == prior);
+}
+
+bool mx_scene_rgb_mask(const uint8_t *coverage, size_t length) {
+  for i in 0..(length / 3) {
+    const uint8_t *pixel = coverage + 3 * i;
+    if (pixel[0] != pixel[1] || pixel[1] != pixel[2]) return true;
+  }
+  return false;
+}
+
+struct MxSceneVector { float x; float y; float z; float w; }
+struct MxSceneLinks { uint32_t x; uint32_t y; uint32_t z; uint32_t w; }
+
+struct MxSceneInstance {
+  MxSceneVector rect;
+  MxSceneVector clip;
+  MxSceneVector first;
+  MxSceneVector second;
+  MxSceneVector stroke;
+  MxSceneVector params;
+  MxSceneVector uv;
+  MxSceneLinks links;
+}
+
+struct MxSceneShape {
+  MxSceneVector rect;
+  MxSceneVector clip;
+  MxSceneVector first;
+  MxSceneVector second;
+  MxSceneVector values;
+  MxSceneVector stroke;
+  float radius;
+  float border;
+  int mode;
+}
+
+_Static_assert(sizeof(MxSceneInstance) == 128, "scene instance ABI");
+_Static_assert(sizeof(MxSceneShape) == 108, "scene shape ABI");
+
+static MxSceneVector mx_scene_color(uint32_t rgba, float opacity) {
+  return MxSceneVector{ .x = ((rgba >> 24) & 255) / 255.0f,
+    .y = ((rgba >> 16) & 255) / 255.0f, .z = ((rgba >> 8) & 255) / 255.0f,
+    .w = (rgba & 255) / 255.0f * opacity };
+}
+
+bool mx_scene_quad(void *output, float x, float y, float w, float h,
+  float cx, float cy, float cw, float ch, uint32_t first, uint32_t second,
+  float radius, float border, uint32_t stroke, float opacity, int mode) {
+  if (w <= 0 || h <= 0 || cw <= 0 || ch <= 0 || opacity <= 0) return false;
+  MxSceneInstance instance = MxSceneInstance{ .rect = MxSceneVector{x, y, w, h},
+    .clip = MxSceneVector{cx, cy, cw, ch}, .first = mx_scene_color(first, opacity),
+    .second = mx_scene_color(second, opacity), .stroke = mx_scene_color(stroke, opacity),
+    .params = MxSceneVector{radius, border, (float)mode, 0} };
+  memcpy(output, &instance, sizeof(instance));
+  return true;
+}
+
+void mx_scene_shape(void *output, const void *input) {
+  MxSceneShape shape;
+  memcpy(&shape, input, sizeof(shape));
+  MxSceneInstance instance = MxSceneInstance{ .rect = shape.rect, .clip = shape.clip,
+    .first = shape.first, .second = shape.second, .stroke = shape.stroke, .uv = shape.values,
+    .params = MxSceneVector{shape.radius, shape.border, (float)shape.mode, 0} };
+  memcpy(output, &instance, sizeof(instance));
+}
+
+struct MxSceneCut { float start; float end; }
+
+static int mx_scene_compare_cuts(const void *first, const void *second) {
+  const MxSceneCut *a = (const MxSceneCut *)first;
+  const MxSceneCut *b = (const MxSceneCut *)second;
+  return (a->start > b->start) - (a->start < b->start);
+}
+
+static float mx_scene_round_decoration(float pixels) {
+  return copysignf(ceilf(fabsf(pixels) - 0.5f), pixels);
+}
+
+void mx_scene_text_decoration(float scale, float x, float y, float width, float cx, float cy,
+  float cw, float ch, uint32_t rgba, float thickness, float opacity, int wavy,
+  const void *exclusions, size_t count, void *context, void (*emit)(void *, const void *)) {
+  if (width <= 0 || cw <= 0 || ch <= 0 || thickness <= 0 || opacity <= 0) return;
+  float height = 3 * thickness;
+  if (!wavy) {
+    if (!isfinite(scale) || scale <= 0) return;
+    x = mx_scene_round_decoration(x * scale) / scale;
+    y = mx_scene_round_decoration(y * scale) / scale;
+    width = fmaxf(1, mx_scene_round_decoration(width * scale)) / scale;
+    height = fmaxf(1, mx_scene_round_decoration(thickness * scale)) / scale;
+  }
+  if (!isfinite(x) || !isfinite(y) || !isfinite(width) || !isfinite(height) ||
+      x + width <= cx || x >= cx + cw || y + height <= cy || y >= cy + ch) return;
+  MxSceneVector ink = mx_scene_color(rgba, opacity);
+  MxSceneInstance item = MxSceneInstance{ .rect = MxSceneVector{x, y, width, height},
+    .clip = MxSceneVector{cx, cy, cw, ch}, .first = ink, .second = ink,
+    .params = MxSceneVector{0, wavy ? thickness : 0, 0, wavy ? 10 : 0} };
+  if (exclusions == null || count == 0) {
+    emit(context, &item);
+    return;
+  }
+
+  float left = fmaxf(x, cx), right = fminf(x + width, cx + cw);
+  if (!isfinite(left) || !isfinite(right) || left >= right) return;
+  if (count > SIZE_MAX / sizeof(MxSceneCut)) return;
+  MxSceneCut local[32];
+  MxSceneCut *cuts = count <= 32 ? local : (MxSceneCut *)mx_scene_resize(null, count, sizeof(MxSceneCut));
+  const uint8_t *data = (const uint8_t *)exclusions;
+  size_t used = 0;
+  for i in 0..count {
+    MxSceneCut cut;
+    memcpy(&cut, data + i * sizeof(cut), sizeof(cut));
+    if (!isfinite(cut.start) || !isfinite(cut.end)) continue;
+    cut.start = fmaxf(cut.start, left);
+    cut.end = fminf(cut.end, right);
+    if (cut.start < cut.end) cuts[used++] = cut;
+  }
+  qsort(cuts, used, sizeof(MxSceneCut), mx_scene_compare_cuts);
+  // Keep the wave origin fixed. Only the clip changes around each exclusion.
+  float start = left;
+  for i in 0..used {
+    MxSceneCut cut = cuts[i];
+    if (start < cut.start) {
+      item.clip.x = start;
+      item.clip.z = cut.start - start;
+      emit(context, &item);
+    }
+    start = fmaxf(start, cut.end);
+  }
+  if (start < right) {
+    item.clip.x = start;
+    item.clip.z = right - start;
+    emit(context, &item);
+  }
+  if (cuts != local) free(cuts);
+}
+
+#include "pathtiles.mxy"
+#include "sprite.mxy"
+#include "atlas.mxy"
+#include "svgraster.mxy"
+#include "texturecache.mxy"
+#include "surfacecache.mxy"

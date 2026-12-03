@@ -1,0 +1,147 @@
+#include "ui.mxy"
+using ui;
+
+static bool key(Window window, int code, int modifiers) {
+  return test_dispatch(window, Event{ .kind = EventKind::Key, .key = code, .modifiers = modifiers });
+}
+
+static void editing() {
+  TextInput input = rich_text_input([
+    formatted_span("é", TextFormat{ .effects = Bold, .color = 0x2266aaff }),
+    formatted_span("🧪", TextFormat{ .effects = Italic }),
+    formatted_span("!", TextFormat{}),
+  ]);
+  Window window = test_window(180, 126, (Window window) =>
+    text_area(window, "document", input, "Notes", 126, ControlTheme{}))!;
+  assert(key(window, KeyTab, 0) && focused(window, "document"));
+  int primary = primary_modifier();
+  assert(input.style.formats.len == 2 && !undo_text(input));
+  assert(test_dispatch(window, Event{ .kind = EventKind::SelectText, .start = 6, .end = 1 }));
+  assert(input.cursor == 0 && input.anchor == 6 && !text_effect_active(input, Bold));
+  assert(key(window, KeyB, primary) && text_effect_active(input, Bold));
+  assert(format_at(input.style.formats, 0).color == 0x2266aaff);
+  assert(format_at(input.style.formats, 2).effects == (Bold | Italic));
+  assert(key(window, KeyZ, primary));
+  assert(input.cursor == 0 && input.anchor == 6 && !text_effect_active(input, Bold));
+  assert(key(window, KeyZ, primary | Shift));
+  assert(input.cursor == 0 && input.anchor == 6 && text_effect_active(input, Bold));
+
+  assert(test_dispatch(window, Event{ .kind = EventKind::SelectText, .start = 0, .end = 2 }));
+  assert(test_dispatch(window, Event{ .kind = EventKind::Mark, .text = "東" }));
+  TextDisplay preview = text_display(input);
+  assert(preview.value == "東🧪!" && preview.mark_end == 3 && input.value == "é🧪!");
+  assert(format_at(preview.formats, 0).color == 0x2266aaff);
+  assert(format_at(preview.formats, 3).effects == (Bold | Italic));
+  assert(test_dispatch(window, Event{ .kind = EventKind::Text, .text = "東京" }));
+  assert(input.value == "東京🧪!" && input.style.formats[0].end == 6);
+  assert(input.style.formats[1].start == 6 && input.style.formats[1].end == 10);
+  assert(key(window, KeyZ, primary) && input.value == "é🧪!");
+  assert(input.style.formats[1].start == 2 && input.style.formats[1].end == 6);
+
+  assert(key(window, KeyEnd, primary));
+  assert(key(window, KeyU, primary) && text_effect_active(input, Underline));
+  assert(test_dispatch(window, Event{ .kind = EventKind::Text, .text = "?" }));
+  assert(test_dispatch(window, Event{ .kind = EventKind::Text, .text = "!" }));
+  assert(input.value == "é🧪!?!" && input.style.formats[2].end == 9);
+  assert(key(window, KeyLeft, 0) && key(window, KeyHome, primary));
+  assert(!text_effect_active(input, Underline));
+  assert(key(window, KeyZ, primary) && input.value == "é🧪!?");
+  assert(text_effect_active(input, Underline));
+  assert(key(window, KeyZ, primary | Shift) && input.value == "é🧪!?!");
+
+  input.value = "new document";
+  assert(!undo_text(input) && input.style.formats.len == 0);
+}
+
+struct Segments {
+  int count;
+  float end;
+  bool gap;
+}
+
+static void segment(void *raw, float left, float right) {
+  Segments *state = (Segments *)raw;
+  assert(right > left);
+  if (state->count && left > state->end + 1) state->gap = true;
+  state->count++;
+  state->end = right;
+}
+
+static void shaping() {
+  TextInput input = text_input("MMMM alpha");
+  Window window = test_window(128, 126, (Window window) =>
+    text_area(window, "document", input, "Notes", 126, ControlTheme{}))!;
+  assert(key(window, KeyTab, 0) && key(window, KeyHome, 0));
+  assert(input.area.lines.len == 1);
+  float normal = input.area.lines[0].height;
+  assert(set_text_format(input, 0, 4, TextFormat{ .size = 40, .effects = Bold }));
+  assert(key(window, KeyHome, 0) && input.area.lines.len > 1);
+  EditorLine first = input.area.lines[0];
+  assert(first.height > normal && first.baseline > 20 && first.end > first.start);
+  float after_first = line_x(first, 1);
+  assert(after_first > 20 && hit_line(first, after_first - 1) == 1);
+  assert(undo_text(input));
+  assert(key(window, KeyHome, 0) && input.area.lines.len == 1);
+
+  void *line = rich_line([formatted_span("ab אב cd", TextFormat{ .effects = Bold })], 0);
+  assert(line != null);
+  defer mxp_rich_free(line);
+  Segments ranges = {0};
+  mxp_rich_ranges(line, 1, "ab א".len, segment, &ranges);
+  assert(ranges.count >= 2 && ranges.gap);
+}
+
+static void underline_formatting() {
+  TextFormat wavy = TextFormat{ .effects = Underline,
+    .underline = UnderlineStyle{ .color = rgb(0xcc3344), .thickness = 2, .wavy = true } };
+  TextFormat straight = wavy;
+  straight.underline.wavy = false;
+  TextInput input = rich_text_input([formatted_span("é", wavy), formatted_span("波", straight)]);
+  assert(input.style.formats.len == 2);
+  TextSpan[] spans = text_spans(input.value, input.style.formats, 0, input.value.len);
+  assert(spans[0].underline.wavy && !spans[1].underline.wavy);
+  assert(spans[0].underline.color == wavy.underline.color && spans[0].underline.thickness == 2);
+  float baseline = 0;
+  Size decorated = rich_metrics(spans, &baseline);
+  assert(decorated.h >= baseline + underline_offset(spans[0]) + 6);
+
+  assert(set_text_format(input, 0, "é".len, straight));
+  assert(input.style.formats.len == 1);
+  assert(undo_text(input) && input.style.formats.len == 2);
+  assert(format_at(input.style.formats, 0).underline.wavy);
+  assert(redo_text(input) && !format_at(input.style.formats, 0).underline.wavy);
+}
+
+static void strikethrough_formatting() {
+  TextFormat thin = TextFormat{ .effects = Strike,
+    .strikethrough = StrikethroughStyle{ .color = rgb(0x254fa6), .thickness = 1.5f } };
+  TextFormat thick = thin;
+  thick.strikethrough.thickness = 3;
+  TextInput input = rich_text_input([formatted_span("é", thin), formatted_span("波", thick)]);
+  assert(input.style.formats.len == 2);
+  TextSpan[] spans = text_spans(input.value, input.style.formats, 0, input.value.len);
+  assert(spans.len == 2 && spans[0].text == "é" && spans[1].text == "波");
+  assert(spans[0].strikethrough.color == thin.strikethrough.color);
+  assert(spans[0].strikethrough.thickness == 1.5f && spans[1].strikethrough.thickness == 3);
+
+  assert(set_text_format(input, 0, "é".len, thick));
+  assert(input.style.formats.len == 1);
+  assert(undo_text(input) && input.style.formats.len == 2);
+  assert(format_at(input.style.formats, 0).strikethrough.thickness == 1.5f);
+  assert(redo_text(input) && format_at(input.style.formats, 0).strikethrough.thickness == 3);
+
+  input.anchor = 0;
+  input.cursor = input.value.len;
+  assert(toggle_text_effect(input, Strike) && !text_effect_active(input, Strike));
+  assert(toggle_text_effect(input, Strike) && text_effect_active(input, Strike));
+  assert(same_format(format_at(input.style.formats, 0), thick));
+  thin.strikethrough.thickness = -1;
+  assert(normalize_format(thin).strikethrough.thickness == 0);
+}
+
+void main() {
+  editing();
+  shaping();
+  underline_formatting();
+  strikethrough_formatting();
+}

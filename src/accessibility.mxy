@@ -1,0 +1,57 @@
+namespace ui {
+  static void accessible_node(Window window, Element? e, string path, string parent, bool focus_only) {
+    if (e == null || e.anchor_hidden || e.style.opacity <= 0) return;
+    focus_only = focus_only || e.focus_only;
+    Role role = e.access.role;
+    if (role != Role::None) {
+      Bounds rect = intersect(e.bounds, e.clip);
+      bool visible = rect.w > 0 && rect.h > 0;
+      if (visible || (focus_only && e.id != null && e.id == window.focused)) {
+        string key = e.id != null ? e.id : path;
+        string description = e.access.label != null ? e.access.label : e.text;
+        if (visible && e.access_text != null && mxp_access_text_geometry(window.token) != 0)
+          e.access_text(window.token, e.bounds, rect);
+        mxp_access_add(window.token, key, parent, (int)role, description, e.access.value,
+          rect.x, rect.y, rect.w, rect.h, focused(window, e.id), e.focusable, e.disabled,
+          e.access.anchor, e.access.caret);
+        if (role == Role::ModalDialog) parent = key;
+      }
+      if (role == Role::ModalDialog && !visible) return;
+      if (role != Role::Label && role != Role::Image && role != Role::ModalDialog) return;
+    }
+    for i, item in e.children {
+      if (!item.deferred) accessible_node(window, item, path + ".\(i)", parent, focus_only);
+    }
+  }
+
+  static void accessible_editor_line(int token, EditorLine line, float x, float y, Bounds clip,
+    bool upstream) {
+    float height = line.height - 1;
+    bool visible = y < clip.y + clip.h && y + height > clip.y;
+    void *shape = visible ? editor_shape(line, 0) : null;
+    defer mxp_rich_free(shape);
+    mxp_access_text_line(token, line.start, line.end, line.next, x, y, height,
+      clip.x, clip.y, clip.w, clip.h, upstream, visible ? line.text : null, shape);
+  }
+
+  static void publish_accessibility(Window window, Element root) {
+    mxp_access_begin(window.token);
+    Element scene = window.prompt == null ? window.scene_root : root;
+    if (scene != null && !scene.deferred) accessible_node(window, scene, "tree", null, false);
+    if (window.prompt == null) {
+      for draw in window.deferred_draws {
+        string path = draw.element.id != null ? "deferred.id." + draw.element.id
+          : "deferred.index.\(draw.index)";
+        accessible_node(window, draw.element, path, null, false);
+      }
+      TooltipRequest? request = window.tooltip;
+      if (request != null && request.layer != null) {
+        accessible_node(window, request.layer, "tooltip", null, false);
+        for draw in request.draws {
+          accessible_node(window, draw.element, "tooltip.layer.\(draw.index)", null, false);
+        }
+      }
+    }
+    mxp_access_end(window.token);
+  }
+}

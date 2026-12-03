@@ -1,0 +1,219 @@
+namespace ui {
+  struct FlexSpacing { float start; float step; }
+
+  static bool flex_baseline_item(FlexItem item) {
+    return item.align == AlignSelf::Baseline && !item.auto_cross_start && !item.auto_cross_end;
+  }
+
+  static void flex_measure_line(FlexLayout *flow, FlexLine *line, float main) {
+    size_t baseline_count = 0;
+    for i in line->first..line->end {
+      FlexItem *item = &flow->items[i];
+      float low = item->transferred_min.cross, high = item->transferred_max.cross;
+      float cross = item->preferred.cross;
+      if (cross < 0) {
+        float room = flow->space.cross;
+        if (room >= 0) room = flex_limit(fmaxf(0, room - item->cross_start - item->cross_end), low, high);
+        float main_room = fmaxf(0, main - item->main_start - item->main_end);
+        cross = flex_measure(flow, i, FlexSize{item->used.main, -1}, FlexSize{main_room, room}).cross;
+      }
+      item->used.cross = fmaxf(0, flex_limit(cross, low, high));
+      if (flow->row && flex_baseline_item(*item)) baseline_count++;
+    }
+    if (baseline_count > 1) {
+      for i in line->first..line->end {
+        FlexItem *item = &flow->items[i];
+        if (!flex_baseline_item(*item)) continue;
+        item->baseline = flex_baseline(flow, i) + item->cross_start;
+        line->baseline = fmaxf(line->baseline, item->baseline);
+      }
+    }
+    if (!flow->wrap && flow->space.cross >= 0) {
+      line->cross = flow->space.cross;
+      return;
+    }
+    for i in line->first..line->end {
+      FlexItem item = flow->items[i];
+      float outer = item.used.cross + item.cross_start + item.cross_end;
+      if (flex_baseline_item(item)) outer += line->baseline - item.baseline;
+      line->cross = fmaxf(line->cross, outer);
+    }
+  }
+
+  static float flex_resolve_cross(FlexLayout *flow, FlexLine *lines, size_t count) {
+    float total = flex_gap_sum(flow->gap.cross, count);
+    for l in 0..count { total += lines[l].cross; }
+    if (flow->space.cross >= 0 && flow->config->align_lines == (int)AlignLines::Stretch &&
+        flow->space.cross > total) {
+      float extra = (flow->space.cross - total) / (float)count;
+      for l in 0..count { lines[l].cross += extra; }
+    }
+    return flow->space.cross >= 0 ? flow->space.cross : total;
+  }
+
+  static AlignLines flex_main_alignment(int mode) {
+    switch ((Justify)mode) {
+      case Justify::Center: return AlignLines::Center;
+      case Justify::End: return AlignLines::End;
+      case Justify::Between: return AlignLines::Between;
+      case Justify::Around: return AlignLines::Around;
+      case Justify::Evenly: return AlignLines::Evenly;
+      case Justify::PhysicalStart: return AlignLines::PhysicalStart;
+      case Justify::PhysicalEnd: return AlignLines::PhysicalEnd;
+      case Justify::Stretch: return AlignLines::Stretch;
+      default: return AlignLines::Start;
+    }
+  }
+
+  static FlexSpacing flex_spacing(AlignLines mode, float free, size_t count, float gap, bool reverse) {
+    if (free <= 0 && (mode == AlignLines::Stretch || mode == AlignLines::Between ||
+        mode == AlignLines::Around || mode == AlignLines::Evenly))
+      return FlexSpacing{0, gap};
+    if (count <= 1) {
+      if (mode == AlignLines::Around || mode == AlignLines::Evenly) mode = AlignLines::Center;
+      else if (mode == AlignLines::Between || mode == AlignLines::Stretch) mode = AlignLines::Start;
+    }
+    switch (mode) {
+      case AlignLines::Start: return FlexSpacing{reverse ? free : 0, gap};
+      case AlignLines::End: return FlexSpacing{reverse ? 0 : free, gap};
+      case AlignLines::PhysicalEnd: return FlexSpacing{free, gap};
+      case AlignLines::Center: return FlexSpacing{free * 0.5f, gap};
+      case AlignLines::Between: return FlexSpacing{0, gap + free / (float)(count - 1)};
+      case AlignLines::Around: {
+        float space = free / (float)count;
+        return FlexSpacing{space * 0.5f, gap + space};
+      }
+      case AlignLines::Evenly: {
+        float space = free / (float)(count + 1);
+        return FlexSpacing{space, gap + space};
+      }
+      default: return FlexSpacing{0, gap};
+    }
+  }
+
+  static FlexSpacing flex_align_line(FlexLayout *flow, FlexLine line, float main) {
+    size_t count = line.end - line.first, auto_count = 0;
+    float used = flex_gap_sum(flow->gap.main, count);
+    for i in line.first..line.end {
+      FlexItem item = flow->items[i];
+      used += item.used.main + item.main_start + item.main_end;
+      auto_count += item.auto_main_start + item.auto_main_end;
+    }
+    float free = main - used;
+    if (free > 0 && auto_count > 0) {
+      float margin = free / (float)auto_count;
+      for i in line.first..line.end {
+        FlexItem *item = &flow->items[i];
+        if (item->auto_main_start) item->main_start = margin;
+        if (item->auto_main_end) item->main_end = margin;
+      }
+      free = 0;
+    }
+    return flex_spacing(flex_main_alignment(flow->config->justify), free, count,
+      flow->gap.main, flow->config->reverse != 0);
+  }
+
+  static float flex_align_item(FlexLayout *flow, FlexLine line, FlexItem item, float baseline_end) {
+    float free = line.cross - item.used.cross - item.cross_start - item.cross_end;
+    if (item.auto_cross_start || item.auto_cross_end)
+      return item.cross_start + (item.auto_cross_start
+        ? free / (float)(item.auto_cross_start + item.auto_cross_end) : 0);
+    float offset = 0;
+    switch (item.align) {
+      case AlignSelf::Center: offset = free * 0.5f; break;
+      case AlignSelf::PhysicalEnd: offset = free; break;
+      case AlignSelf::End: offset = flow->wrap_reverse ? 0 : free; break;
+      case AlignSelf::PhysicalStart: break;
+      case AlignSelf::Baseline:
+        if (flow->row) {
+          offset = flow->wrap_reverse ? line.cross - baseline_end - item.baseline
+            : line.baseline - item.baseline;
+          break;
+        }
+        offset = flow->wrap_reverse ? free : 0;
+        break;
+      default: offset = flow->wrap_reverse ? free : 0; break;
+    }
+    return item.cross_start + offset;
+  }
+
+  static void flex_slot(FlexLayout *flow, size_t index, float main, float cross, Bounds *region) {
+    FlexItem item = flow->items[index];
+    NativeLayoutItem *node = &flow->nodes[index];
+    Size size = flex_dimensions(flow->row, item.used);
+    node->rect = flow->row ? bounds(main, cross, size.w, size.h) : bounds(cross, main, size.w, size.h);
+
+    // The final leaf measure reports any visible content beyond the assigned box.
+    Size content;
+    measure_layout_item(flow->context, (uint32_t)index, -1, -1, size.w, size.h, &content);
+    content.w = flex_nonnegative(content.w);
+    content.h = flex_nonnegative(content.h);
+    node->scroll = Point{fmaxf(0, content.w - size.w), fmaxf(0, content.h - size.h)};
+    if (node->overflow == (int)Overflow::Visible) {
+      size.w = fmaxf(size.w, content.w);
+      size.h = fmaxf(size.h, content.h);
+    }
+    if (size.w <= 0 || size.h <= 0) return;
+    float right = fmaxf(region->x + region->w, node->rect.x + size.w);
+    float bottom = fmaxf(region->y + region->h, node->rect.y + size.h);
+    region->x = fminf(region->x, node->rect.x);
+    region->y = fminf(region->y, node->rect.y);
+    region->w = right - region->x;
+    region->h = bottom - region->y;
+  }
+
+  static void flex_place(FlexLayout *flow, FlexLine *lines, size_t count, float main, float cross,
+    NativeLayoutResult *out) {
+    float cross_used = flex_gap_sum(flow->gap.cross, count);
+    for l in 0..count { cross_used += lines[l].cross; }
+    FlexSpacing cross_space = flex_spacing((AlignLines)flow->config->align_lines,
+      cross - cross_used, count, flow->gap.cross, flow->wrap_reverse);
+    float cross_pos = cross_space.start;
+    bool reverse = flow->config->reverse != 0;
+    Bounds region = Bounds{};
+    for l in 0..count {
+      FlexLine line = lines[flow->wrap_reverse ? count - 1 - (size_t)l : (size_t)l];
+      FlexSpacing main_space = flex_align_line(flow, line, main);
+      float main_pos = main_space.start, baseline_end = 0;
+      size_t baseline_child = reverse && !flow->row && line.first != line.end ? line.end - 1 : line.first;
+      for i in line.first..line.end {
+        FlexItem *item = &flow->items[i];
+        if (item->auto_cross_size && flex_stretches(item)) {
+          item->used.cross = fmaxf(0, flex_limit(fmaxf(0, line.cross - item->cross_start - item->cross_end),
+            item->minimum.cross, item->maximum.cross));
+        }
+        if (flex_baseline_item(*item)) {
+          float end = item->used.cross + item->cross_start + item->cross_end - item->baseline;
+          baseline_end = fmaxf(baseline_end, end);
+          if (flow->row && !flex_baseline_item(flow->items[baseline_child])) baseline_child = i;
+        }
+      }
+      for i in line.first..line.end {
+        size_t index = reverse ? line.end - 1 - ((size_t)i - line.first) : (size_t)i;
+        FlexItem item = flow->items[index];
+        float along = main_pos + item.main_start;
+        float across = cross_pos + flex_align_item(flow, line, item, baseline_end);
+        flex_slot(flow, index, along, across, &region);
+        if (l == 0 && index == baseline_child && flow->config->want_baseline) {
+          out->baseline = (flow->row ? across : along) + flex_baseline(flow, index);
+          out->has_baseline = 1;
+        }
+        main_pos += item.main_start + item.used.main + item.main_end + main_space.step;
+      }
+      cross_pos += line.cross + cross_space.step;
+    }
+    float forward_x = fmaxf(0, region.x + region.w - out->size.w);
+    float forward_y = fmaxf(0, region.y + region.h - out->size.h);
+    bool reverse_x = flow->config->scroll_x && flow->config->reverse_x;
+    bool reverse_y = flow->config->scroll_y && flow->config->reverse_y;
+    float shift_x = reverse_x ? forward_x : 0, shift_y = reverse_y ? forward_y : 0;
+    out->scroll = Point{reverse_x ? shift_x - region.x : forward_x, reverse_y ? shift_y - region.y : forward_y};
+    for l in 0..count {
+      FlexLine line = lines[l];
+      for i in line.first..line.end {
+        flow->nodes[i].rect.x -= shift_x;
+        flow->nodes[i].rect.y -= shift_y;
+      }
+    }
+  }
+}

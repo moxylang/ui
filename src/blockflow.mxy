@@ -1,0 +1,178 @@
+namespace ui {
+  struct BlockStack {
+    float bottom;
+    float absolute_y;
+    BlockMargins pending;
+    BlockMargins first;
+    Baseline baseline;
+    bool leading;
+  }
+
+  static float block_group_offset(int align, float free) {
+    if (align == (int)AlignLines::End || align == (int)AlignLines::PhysicalEnd) return free;
+    if (align == (int)AlignLines::Center) return free * 0.5f;
+    if (align == (int)AlignLines::Around || align == (int)AlignLines::Evenly) return fmaxf(0, free) * 0.5f;
+    return 0;
+  }
+
+  static float block_cross_width(BlockLayout *tree, int index, Size inner, float stretch, int align) {
+    NativeLayoutItem *node = tree->nodes[index].style;
+    if (align == (int)AlignSelf::Inherit || align == (int)AlignSelf::Stretch ||
+        node->width.unit == Unit::Pixels || node->width.unit == Unit::Percent)
+      return stretch;
+    BlockInput input = BlockInput{Size{NAN, NAN}, inner, Size{stretch, NAN}, BlockPass::Width,
+      block_shared_flow(node), false, false};
+    return block_layout(tree, index, input).size.w;
+  }
+
+  static void block_stack_child(BlockLayout *tree, int index, BlockStack *stack, BlockPass pass,
+    Size basis, Size inner, NativeLayoutItem *parent, bool collapse_top) {
+    BlockNode *child = &tree->nodes[index];
+    NativeLayoutItem *node = child->style;
+    if (node->absolute) {
+      if (pass == BlockPass::Layout) child->static_y = stack->absolute_y;
+      return;
+    }
+    float left = block_margin(node->margin.left, inner.w), right = block_margin(node->margin.right, inner.w);
+    float top = block_or(block_margin(node->margin.top, inner.w), 0);
+    float bottom = block_or(block_margin(node->margin.bottom, inner.w), 0);
+    float stretch = fmaxf(0, inner.w - block_or(left, 0) - block_or(right, 0));
+    int align = node->justify ? node->justify : parent->block_align;
+    BlockSizing style = block_sizing(node, basis, true);
+    float width = style.preferred.w;
+    if (isnan(width)) width = block_cross_width(tree, index, inner, stretch, align);
+    Size known = block_clamp_size(Size{width, style.preferred.h}, style);
+    bool shared = block_shared_flow(node);
+    BlockInput input = BlockInput{known, inner, Size{stretch, NAN}, pass, shared, false, false};
+    BlockResult result = block_layout(tree, index, input);
+    BlockMargins leading = block_merge_margin(result.top, top);
+    BlockMargins trailing = block_merge_margin(result.bottom, bottom);
+    BlockMargins gap = shared ? leading : block_merge_margin(BlockMargins{}, top);
+    float y_gap = stack->leading && collapse_top ? 0
+      : block_collapsed_margin(block_merge_margins(stack->pending, gap));
+
+    if (pass == BlockPass::Layout) {
+      int autos = (int)isnan(left) + (int)isnan(right);
+      float accept = stretch - result.size.w;
+      float x = flex_nonnegative(parent->padding.left) + block_or(left, 0);
+      if (autos > 0) {
+        if (isnan(left)) x += fmaxf(0, accept) / (float)autos;
+      } else {
+        float room = inner.w - left - right - result.size.w;
+        x += block_aligned_offset(room, align);
+      }
+      float dx = block_or(block_edge(node->inset.left, inner.w), block_or(-block_edge(node->inset.right, inner.w), 0));
+      float dy = block_or(block_edge(node->inset.top, inner.h), block_or(-block_edge(node->inset.bottom, inner.h), 0));
+      float y = stack->bottom + y_gap + dy;
+      block_write(child, bounds(x + dx, y, result.size.w, result.size.h), result.overflow);
+      if (!stack->baseline.present && block_scrolls(node)) {
+        float baseline = result.baseline.present ? result.baseline.y : result.size.h;
+        stack->baseline = Baseline{y + clamp(baseline, 0, result.size.h), true};
+      } else if (!stack->baseline.present && result.baseline.present) {
+        stack->baseline = Baseline{y + result.baseline.y, true};
+      }
+    }
+
+    if (stack->leading) {
+      stack->first = block_merge_margins(stack->first, leading);
+      stack->leading = result.collapses;
+      if (result.collapses) stack->first = block_merge_margins(stack->first, trailing);
+    }
+    if (result.collapses) {
+      stack->pending = block_merge_margins(block_merge_margins(stack->pending, leading), trailing);
+      stack->absolute_y = stack->bottom + result.size.h + y_gap;
+    } else {
+      stack->bottom += y_gap + result.size.h;
+      stack->pending = trailing;
+      stack->absolute_y = stack->bottom + block_collapsed_margin(trailing);
+    }
+  }
+
+  static BlockResult block_layout(BlockLayout *tree, int index, BlockInput input) {
+    BlockNode *box = &tree->nodes[index];
+    if (box->first == 0 && index != 0) return block_measure_leaf(tree, index, input);
+    NativeLayoutItem *node = box->style;
+    BlockSizing style = block_sizing(node, input.parent, true);
+    Size padding = block_padding(node);
+    Size known = input.known;
+    if (isnan(known.w) && style.maximum.w <= style.minimum.w) known.w = style.minimum.w;
+    if (isnan(known.h) && style.maximum.h <= style.minimum.h) known.h = style.minimum.h;
+    if (!input.content_only) {
+      Size preferred = block_clamp_size(style.preferred, style);
+      known = Size{block_or(known.w, preferred.w), block_or(known.h, preferred.h)};
+    }
+    if (!isnan(known.w)) known.w = fmaxf(padding.w, known.w);
+    if (!isnan(known.h)) known.h = fmaxf(padding.h, known.h);
+    if (input.pass != BlockPass::Layout && !isnan(known.w) &&
+        (!isnan(known.h) || input.pass == BlockPass::Width))
+      return BlockResult{ .size = Size{known.w, block_or(known.h, 0)} };
+    Size derived = block_clamp_size(block_transfer(known, style.ratio), style);
+    known = Size{block_or(known.w, derived.w), block_or(known.h, derived.h)};
+
+    Size basis = Size{known.w - padding.w, known.h - padding.h};
+    float width = known.w;
+    if (isnan(width)) {
+      float natural = padding.w +
+        block_intrinsic_width(tree, box, basis, input.available.w - padding.w, input.min_content_width);
+      width = fmaxf(padding.w, block_clamp(natural, style.minimum.w, style.maximum.w));
+    }
+    if (input.pass == BlockPass::Width || (input.pass == BlockPass::Measure && !isnan(known.h)))
+      return BlockResult{ .size = Size{width, block_or(known.h, 0)} };
+
+    bool shared = block_shared_flow(node);
+    float top = flex_nonnegative(node->padding.top), bottom = flex_nonnegative(node->padding.bottom);
+    bool collapse_top = input.collapse && shared && top == 0;
+    bool collapse_bottom = input.collapse && shared && bottom == 0 && isnan(style.preferred.h);
+    float basis_height = known.h;
+    if (isnan(basis_height) && !input.content_only && !isnan(style.preferred.h))
+      basis_height = fmaxf(style.preferred.h, style.minimum.h);
+    Size inner = Size{fmaxf(0, width - padding.w), basis_height - padding.h};
+    BlockStack stack = BlockStack{ .bottom = top, .absolute_y = top, .leading = true };
+    for (int i = box->first; i != 0; i = tree->nodes[i].next)
+      block_stack_child(tree, i, &stack, input.pass, basis, inner, node, collapse_top);
+
+    float natural = fmaxf(0, stack.bottom + bottom + (collapse_bottom ? 0 : block_collapsed_margin(stack.pending)));
+    float height = fmaxf(padding.h, block_or(known.h, block_clamp(natural, style.minimum.h, style.maximum.h)));
+    if (style.minimum.h > 0 && style.minimum.h >= height) collapse_bottom = false;
+    BlockResult result = BlockResult{ .size = Size{width, height}, .baseline = stack.baseline,
+      .top = collapse_top ? stack.first
+        : block_merge_margin(BlockMargins{}, block_or(block_margin(node->margin.top, input.parent.w), 0)),
+      .bottom = collapse_bottom ? stack.pending
+        : block_merge_margin(BlockMargins{}, block_or(block_margin(node->margin.bottom, input.parent.w), 0)),
+      .collapses = input.collapse && shared && padding.h == 0 && height == 0 && stack.leading };
+    if (input.pass != BlockPass::Layout) return result;
+
+    float offset = block_group_offset(node->block_align_lines, height - natural);
+    if (result.baseline.present) result.baseline.y += offset;
+    bool scrolls = block_scrolls(node);
+    BlockRegion absolute = BlockRegion{};
+    Size positioning_area = result.size;
+    // The root resolves absolute insets against the viewport where an axis is definite.
+    if (index == 0) {
+      if (!isnan(input.available.w)) positioning_area.w = input.available.w;
+      if (!isnan(input.available.h)) positioning_area.h = input.available.h;
+    }
+    for (int i = box->first; i != 0; i = tree->nodes[i].next) {
+      BlockNode *child = &tree->nodes[i];
+      int overflow = child->style->overflow;
+      if (child->style->absolute) {
+        child->static_y += offset;
+        block_place_absolute(tree, i, node, result.size, positioning_area);
+        // Viewport-positioned children are outside the root's scrollable flow.
+        if (index != 0) block_extend(&absolute, child->style->rect, child->overflow, overflow, scrolls);
+      } else {
+        child->style->rect.y += offset;
+        block_extend(&result.overflow, child->style->rect, child->overflow, overflow, scrolls);
+      }
+    }
+    if (scrolls) {
+      result.overflow.right += flex_nonnegative(node->padding.right);
+      result.overflow.bottom += bottom;
+    }
+    result.overflow.left = fminf(result.overflow.left, absolute.left);
+    result.overflow.top = fminf(result.overflow.top, absolute.top);
+    result.overflow.right = fmaxf(result.overflow.right, absolute.right);
+    result.overflow.bottom = fmaxf(result.overflow.bottom, absolute.bottom);
+    return result;
+  }
+}

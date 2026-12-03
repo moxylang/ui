@@ -1,0 +1,212 @@
+namespace ui {
+  Window? test_app_window(App? app, float width, float height, fn(Window) -> Element view) {
+    if (width <= 0 || height <= 0 || view == null) return null;
+    Window window = Window{
+      .app = app, .view = view, .scrolls = {}, .scroll_positions = {}, .shortcuts = {},
+      .dirty = true, .active = true, .visible = true, .title = "Moxy UI",
+    };
+    refresh(window, width, height, 0);
+    return window;
+  }
+
+  Window? test_window(float width, float height, fn(Window) -> Element view) {
+    return test_app_window(null, width, height, view);
+  }
+
+  static double test_window_time(Window window) {
+    return managed_headless_window(window) ? test_time(window.app) : window.time;
+  }
+
+  void test_refresh(Window? window) {
+    if (window != null && window.token == 0 && !window.closed) {
+      refresh(window, window.surface.w, window.surface.h, test_window_time(window));
+    }
+  }
+
+  bool test_resize(Window? window, float width, float height) {
+    return window != null && window.token == 0 && resize_window(window, Size{ .w = width, .h = height });
+  }
+
+  void test_advance(Window? window, double seconds) {
+    if (window == null || window.token != 0 || window.closed || !isfinite(seconds) || seconds < 0)
+      return;
+    if (managed_headless_window(window)) {
+      test_advance_app(window.app, seconds);
+      return;
+    }
+    double time = window.time + seconds;
+    if (!isfinite(time)) return;
+    run_frame_callbacks(window, time);
+    if (!window.closed) refresh(window, window.surface.w, window.surface.h, time);
+  }
+
+  static int dispatch_test_event(Window? window, Event event) {
+    if (window == null || window.token != 0 || window.closed ||
+        (!window.visible && window.root == null)) return 0;
+    App? app = window.app;
+    begin_entities(app);
+    bool handled = false;
+    KeyResult key = KeyUnhandled;
+    match event.kind {
+      EventKind::Move => handled = input_pointer(window, 1, event),
+      EventKind::Leave => handled = input_pointer(window, 2, event),
+      EventKind::Down => handled = input_pointer(window, 3, event),
+      EventKind::Up => handled = input_pointer(window, 4, event),
+      EventKind::Scroll => handled = input_pointer(window, 5, event),
+      EventKind::Key => {
+        key = input_key(window, event);
+        handled = key != KeyUnhandled;
+      },
+      EventKind::KeyRelease => handled = notify_focus_path(window, event),
+      EventKind::ModifiersChanged => handled = window.active && update_modifiers(window,
+        KeyboardModifiers{ .held = event.modifiers & (Shift | Control | Alt | Command),
+          .caps_lock = event.caps_lock, .function = event.function }),
+      EventKind::Text => handled = input_text(window, event.text),
+      EventKind::Mark => handled = input_mark(window, event),
+      _ => handled = notify(by_id(window.root, window.focused), event),
+    }
+    if (handled) invalidate(window);
+    finish_entities(app);
+    test_refresh(window);
+    return event.kind == EventKind::Key ? (int)key : (handled ? 1 : 0);
+  }
+
+  bool test_dispatch(Window window, Event event) { return dispatch_test_event(window, event) != 0; }
+
+  static bool test_key_target(Window? window) {
+    if (window == null || window.token != 0 || window.closed || !window.visible || !window.active)
+      return false;
+    App? app = window.app;
+    return app == null || (!app.stopping && !app.quit_requested);
+  }
+
+  static const string test_keys_unshifted = "abcdefghijklmnopqrstuvwxyz0123456789`-=[]\\;',./";
+  static const string test_keys_shifted = "ABCDEFGHIJKLMNOPQRSTUVWXYZ)!@#$%^&*(~_+{}|:\"<>?";
+  static const int test_physical_keys[47] = {
+    KeyA, KeyB, KeyC, KeyD, KeyE, KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM,
+    KeyN, KeyO, KeyP, KeyQ, KeyR, KeyS, KeyT, KeyU, KeyV, KeyW, KeyX, KeyY, KeyZ,
+    Key0, Key1, Key2, Key3, Key4, Key5, Key6, Key7, Key8, Key9,
+    KeyGrave, KeyMinus, KeyEqual, KeyLeftBracket, KeyRightBracket, KeyBackslash,
+    KeySemicolon, KeyQuote, KeyComma, KeyPeriod, KeySlash,
+  };
+
+  static Event test_key_event(Window window, Keystroke stroke) {
+    string name = stroke.name;
+    int key = named_key_code(name);
+    if (key >= 0) return Event{ .kind = EventKind::Key, .key = key, .modifiers = stroke.modifiers,
+      .text = key == KeySpace ? " " : null };
+    long index = name.len == 1 ? test_keys_unshifted.find(name) : -1;
+    if (index < 0 && name.len == 1) index = test_keys_shifted.find(name);
+    if (index >= 0) {
+      key = test_physical_keys[index];
+      char base = test_keys_unshifted[index];
+      bool shift = (stroke.modifiers & Shift) != 0;
+      if (base >= 'a' && base <= 'z') shift = shift != window.keyboard_modifiers.caps_lock;
+      if (shift) name = test_keys_shifted.slice(index, index + 1);
+    }
+    return Event{ .kind = EventKind::Key, .key = key, .modifiers = stroke.modifiers, .text = name };
+  }
+
+  Result<long> test_keystrokes(Window window, string source) {
+    if (!test_key_target(window)) return Err("Expected an active test window.");
+    App? app = headless_app(window);
+    if (app != null && !test_can_drive(app)) return Err("The test loop is already running.");
+    Result<Keystroke[]> parsed = parse_keystrokes(source);
+    if (parsed.is_err()) return Err(parsed.error());
+    test_refresh(window);
+    long delivered = 0;
+    for stroke in parsed.unwrap() {
+      if (!test_key_target(window)) break;
+      Event event = test_key_event(window, stroke);
+      int result = dispatch_test_event(window, event);
+      delivered++;
+      if (result != KeyHandled && event.text != null && !(event.modifiers & (Control | Command | Alt)) &&
+          test_key_target(window))
+        test_dispatch(window, Event{ .kind = EventKind::Text, .text = event.text });
+      if (!test_key_target(window)) break;
+      event.kind = EventKind::KeyRelease;
+      test_dispatch(window, event);
+    }
+    if (app != null && !app.quit_requested && !test_run_until_parked(app))
+      return Err("The test loop did not settle.");
+    return Ok(delivered);
+  }
+
+  bool test_type_text(Window window, string value) {
+    if (!test_key_target(window) || value == null || value.is_empty()) return false;
+    for (long at = 0; at < value.len;) {
+      int width = utf8_width(value, at);
+      if (!width || value[at] == 0) return false;
+      at += width;
+    }
+    App? app = headless_app(window);
+    if (app != null && !test_can_drive(app)) return false;
+    test_refresh(window);
+    if (!test_key_target(window)) return false;
+    bool handled = test_dispatch(window, Event{ .kind = EventKind::Text, .text = value });
+    if (app != null && !app.quit_requested && !test_run_until_parked(app)) return false;
+    return handled;
+  }
+
+  static bool click_test_point(Window window, Point at, int button, int modifiers, int count) {
+    Event press = Event{ .kind = EventKind::Down, .at = at, .key = button, .modifiers = modifiers,
+      .click_count = count };
+    bool down = test_dispatch(window, press);
+    press.kind = EventKind::Up;
+    return test_dispatch(window, press) || down;
+  }
+
+  bool test_click_at(Window? window, Point at, int button, int modifiers) {
+    if (window == null || window.token != 0 || window.closed || !window.visible ||
+        button < 1 || modifiers < 0 || modifiers > 15) return false;
+    test_refresh(window);
+    return window.visible && contains(window.surface, at) && click_test_point(window, at, button, modifiers, 0);
+  }
+
+  bool test_click(Window? window, string id) {
+    if (window == null || window.token != 0 || window.closed || !window.visible || id == null)
+      return false;
+    test_refresh(window);
+    Element? element = by_id(window.root, id);
+    if (element == null || element.disabled) return false;
+    Bounds visible = intersect(element.bounds, element.clip);
+    if (visible.w <= 0 || visible.h <= 0) return false;
+    Point at = Point{ .x = visible.x + visible.w / 2, .y = visible.y + visible.h / 2 };
+    Element[] path = window_hit_path(window, at);
+    if (path.index_of(element) < 0) return false;
+    return click_test_point(window, at, 1, 0, 1);
+  }
+
+  void test_flush_keys(Window? window) {
+    if (window == null || window.token != 0 || window.closed) return;
+    flush_keys(window);
+    test_refresh(window);
+  }
+
+  bool test_drop(Window? window, Drop drop) {
+    if (window == null || window.token != 0 || window.closed) return false;
+    bool handled = dispatch_drop(window, drop);
+    test_refresh(window);
+    return handled;
+  }
+
+  static Window? snapshot_window;
+
+  static void draw_snapshot(int token, void *native, float width, float height, double time) {
+    (void)token;
+    (void)time;
+    Window? window = snapshot_window;
+    if (window == null) return;
+    refresh(window, width, height, test_window_time(window));
+    paint_window(window, native);
+  }
+
+  bool snapshot(Window? window, string path) {
+    if (window == null || window.token != 0 || window.closed || snapshot_window != null || path == null) return false;
+    snapshot_window = window;
+    bool saved = mxp_snapshot_color_space(path, (int)window.surface.w, (int)window.surface.h,
+      (int)window.color_space, draw_snapshot) != 0;
+    snapshot_window = null;
+    return saved;
+  }
+}

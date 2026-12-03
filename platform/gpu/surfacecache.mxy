@@ -1,0 +1,153 @@
+enum { MX_SURFACE_IMMUTABLE, MX_SURFACE_FIXED_SIZE, MX_SURFACE_RESIZABLE };
+
+struct MxSurfaceEntry {
+  const void *texture;
+  void (*release)(const void *);
+  uint64_t revision;
+  uint64_t frame;
+  uint32_t width;
+  uint32_t height;
+  uint32_t upload;
+}
+
+struct MxSurfaceSnapshot {
+  const void *texture;
+  uint32_t upload;
+}
+
+struct MxSurfaceCache {
+  MxTextureCache *textures;
+  MxSurfaceSnapshot[] snapshots;
+  void (*release)(const void *);
+  uint64_t frame;
+  int policy;
+}
+
+size_t mx_surface_rgba_size(int width, int height, int stride, size_t length) {
+  if (width < 1 || width > 8192 || height < 1 || height > 8192 || stride < width * 4) return 0;
+  size_t row = (size_t)width * 4;
+  size_t rows = (size_t)height - 1;
+  if (rows > ((size_t)PTRDIFF_MAX - row) / (size_t)stride) return 0;
+  size_t size = rows * (size_t)stride + row;
+  return size <= length ? size : 0;
+}
+
+static void mx_surface_release_entry(const void *value) {
+  MxSurfaceEntry *state = (MxSurfaceEntry *)value;
+  state->release(state->texture);
+  free(state);
+}
+
+MxSurfaceCache *mx_surface_cache_new(int policy, void (*release)(const void *)) {
+  if (!release || policy < MX_SURFACE_IMMUTABLE || policy > MX_SURFACE_RESIZABLE) return null;
+  MxSurfaceCache *cache = (MxSurfaceCache *)calloc(1, sizeof(MxSurfaceCache));
+  if (!cache) return null;
+  cache->textures = mx_texture_cache_new(mx_surface_release_entry);
+  if (!cache->textures) {
+    free(cache);
+    return null;
+  }
+  cache->policy = policy;
+  cache->release = release;
+  return cache;
+}
+
+static void mx_surface_clear_snapshots(MxSurfaceCache *cache) {
+  for snapshot in cache->snapshots { cache->release(snapshot.texture); }
+  cache->snapshots = null;
+}
+
+void mx_surface_cache_free(MxSurfaceCache *cache) {
+  if (!cache) return;
+  mx_surface_clear_snapshots(cache);
+  mx_texture_cache_free(cache->textures);
+  free(cache);
+}
+
+void mx_surface_cache_begin(MxSurfaceCache *cache) {
+  if (cache->policy == MX_SURFACE_IMMUTABLE) return;
+  mx_surface_clear_snapshots(cache);
+  // Every draw touches its entry, so surfaces skipped last frame are the oldest.
+  while (cache->textures->oldest) {
+    MxCachedTexture *entry = cache->textures->oldest;
+    const MxSurfaceEntry *state = (const MxSurfaceEntry *)entry->value;
+    if (state->frame == cache->frame) break;
+    mx_texture_remove(cache->textures, entry);
+  }
+  cache->frame++;
+}
+
+static bool mx_surface_can_update(const MxSurfaceCache *cache, const MxSurfaceEntry *state,
+    uint32_t width, uint32_t height) {
+  if (state->frame == cache->frame || cache->policy == MX_SURFACE_IMMUTABLE) return false;
+  return cache->policy == MX_SURFACE_RESIZABLE || (state->width == width && state->height == height);
+}
+
+const void *mx_surface_cache_select(MxSurfaceCache *cache, uint64_t source, uint64_t revision,
+    uint32_t width, uint32_t height, bool *update) {
+  if (update) *update = false;
+  MxTextureKey key = { .source = source };
+  MxCachedTexture *entry = mx_texture_find(cache->textures, &key, mx_texture_hash(&key));
+  if (!entry) return null;
+  MxSurfaceEntry *state = (MxSurfaceEntry *)entry->value;
+  if (state->revision == revision && state->width == width && state->height == height) {
+    state->frame = cache->frame;
+    mx_texture_touch(cache->textures, entry);
+    return state->texture;
+  }
+  if (!update || !mx_surface_can_update(cache, state, width, height)) return null;
+  *update = true;
+  return state->texture;
+}
+
+bool mx_surface_cache_store(MxSurfaceCache *cache, uint64_t source, uint64_t revision,
+    uint32_t width, uint32_t height, const void *texture) {
+  if (!source || !width || width > 8192 || !height || height > 8192) return false;
+  MxTextureKey key = { .source = source };
+  MxCachedTexture *entry = mx_texture_find(cache->textures, &key, mx_texture_hash(&key));
+  uint64_t cost = cache->policy == MX_SURFACE_IMMUTABLE ? (uint64_t)width * height * 4 : 0;
+  if (!entry) {
+    if (!texture) return false;
+    MxSurfaceEntry *state = (MxSurfaceEntry *)malloc(sizeof(MxSurfaceEntry));
+    if (!state) return false;
+    *state = MxSurfaceEntry{ .texture = texture, .release = cache->release, .revision = revision,
+      .frame = cache->frame, .width = width, .height = height, .upload = 2 };
+    if (!mx_texture_cache_insert(cache->textures, &key, state, cost)) {
+      free(state);
+      return false;
+    }
+  } else {
+    MxSurfaceEntry *state = (MxSurfaceEntry *)entry->value;
+    if (texture) {
+      if (cache->policy == MX_SURFACE_RESIZABLE && state->frame == cache->frame) {
+        // WebGPU still needs the previous descriptor for draws recorded this frame.
+        cache->snapshots.push(MxSurfaceSnapshot{ state->texture, state->upload });
+      } else {
+        state->release(state->texture);
+      }
+      state->texture = texture;
+      state->upload = 1;
+    } else {
+      if (!mx_surface_can_update(cache, state, width, height)) return false;
+      state->upload++;
+    }
+    state->revision = revision;
+    state->frame = cache->frame;
+    state->width = width;
+    state->height = height;
+    cache->textures->cost = cache->textures->cost - entry->cost + cost;
+    entry->cost = cost;
+    mx_texture_touch(cache->textures, entry);
+  }
+  if (cache->policy == MX_SURFACE_IMMUTABLE) mx_texture_cache_trim(cache->textures, 32, 64 * 1024 * 1024);
+  return true;
+}
+
+void mx_surface_cache_visit(const MxSurfaceCache *cache, void *context,
+    void (*emit)(void *, const void *, uint32_t)) {
+  for (MxCachedTexture *entry = cache->textures->oldest; entry; entry = entry->newer) {
+    const MxSurfaceEntry *state = (const MxSurfaceEntry *)entry->value;
+    emit(context, state->texture, state->upload);
+  }
+  for snapshot in cache->snapshots { emit(context, snapshot.texture, snapshot.upload); }
+}

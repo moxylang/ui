@@ -1,0 +1,78 @@
+#include "ui.mxy"
+#include <stdio.h>
+using ui;
+
+ref struct AppearanceProbe {
+  WindowAppearance[] observed;
+  WindowAppearance first_view;
+  WindowAppearance second_view;
+}
+
+static int simulate_appearance(App app) {
+  AppearanceProbe probe = AppearanceProbe{ .observed = [] };
+  Window first = open_window(app, WindowOptions{}, (Window window) => {
+    probe.first_view = window_appearance(window);
+    return div();
+  })!;
+  Window second = open_window(app, WindowOptions{}, (Window window) => {
+    probe.second_view = window_appearance(window);
+    return div();
+  })!;
+  assert(first != null && second != null && app_appearance(app) == AppearanceLight);
+  assert(window_appearance_changes(first) == appearance_changes(app));
+  Subscription sub = observe(window_appearance_changes(first)!, () => {
+    probe.observed.push(app_appearance(app));
+  })!;
+  defer unobserve(sub);
+
+  assert(test_set_system_appearance(app, AppearanceVibrantDark));
+  assert(dark_appearance(window_appearance(first)) && probe.observed.len == 0);
+  assert(test_advance_app(app, 0));
+  assert(probe.observed.len == 1 && probe.observed[0] == AppearanceVibrantDark);
+  assert(probe.first_view == AppearanceVibrantDark && probe.second_view == AppearanceVibrantDark);
+
+  set_appearance(app, PreferLight);
+  assert(appearance_mode(app) == PreferLight && app_appearance(app) == AppearanceLight);
+  assert(test_advance_app(app, 0));
+  assert(probe.observed.len == 2 && probe.observed[1] == AppearanceLight);
+  assert(test_set_system_appearance(app, AppearanceDark) && test_advance_app(app, 0));
+  assert(test_set_system_appearance(app, AppearanceVibrantLight) && test_advance_app(app, 0));
+  assert(probe.observed.len == 2 && probe.second_view == AppearanceLight);
+
+  set_appearance(app, FollowSystem);
+  assert(app_appearance(app) == AppearanceVibrantLight);
+  assert(test_advance_app(app, 0) && probe.observed.len == 3);
+  assert(probe.observed[2] == AppearanceVibrantLight && !dark_appearance(probe.observed[2]));
+  set_appearance(app, PreferDark);
+  set_appearance(app, FollowSystem);
+  assert(test_advance_app(app, 0) && probe.observed.len == 3);
+
+  assert(test_set_system_appearance(app, AppearanceLight));
+  assert(test_set_system_appearance(app, AppearanceDark));
+  assert(test_advance_app(app, 0) && probe.observed.len == 4);
+  assert(probe.observed[3] == AppearanceDark && probe.first_view == AppearanceDark);
+  close_window(first);
+  assert(window_appearance_changes(first) == null);
+  return 0;
+}
+
+static void native_probe(App app) {
+  open_window(app, WindowOptions{ .title = "Appearance probe", .width = 220, .height = 120 },
+    (Window window) => {
+      Element view = div();
+      bool dark = dark_appearance(window_appearance(window));
+      view.style.paint.fill = rgb(dark ? 0x202c42 : 0xf1f5fb);
+      return view;
+    });
+  observe(appearance_changes(app), () => {
+    print("appearance \((int)app_appearance(app))");
+    fflush(null);
+  });
+}
+
+int main(string[] args) {
+  if (args.len == 2 && args[1] == "--portal") return run(native_probe);
+  assert(app_appearance(null) == AppearanceLight && window_appearance(null) == AppearanceLight);
+  assert(!test_set_system_appearance(null, AppearanceDark));
+  return run_headless(simulate_appearance);
+}

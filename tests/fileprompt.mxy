@@ -1,0 +1,96 @@
+#include "ui.mxy"
+using ui;
+
+ref struct Responses {
+  int opened;
+  int saved;
+  string[] paths;
+  string path;
+  string error;
+}
+
+static Element view(Window window) {
+  (void)window;
+  return div();
+}
+
+static int exercise(App app) {
+  WindowOptions bounds = { .width = 100, .height = 80 };
+  Window left = open_window(app, bounds, view)!;
+  Window right = open_window(app, bounds, view)!;
+  assert(left != null && right != null && can_select_mixed_files_and_dirs());
+  Responses responses = Responses{};
+  fn(Result<string[]>) opened = (Result<string[]> result) => {
+    responses.opened++;
+    if (result.is_err()) responses.error = result.error();
+    else responses.paths = result.unwrap();
+  };
+  fn(Result<string>) saved = (Result<string> result) => {
+    responses.saved++;
+    assert(result.is_ok());
+    responses.path = result.unwrap();
+  };
+  SavePathOptions save = { .title = "Save recording", .directory = "/exports", .suggested_name = "mix.wav" };
+  assert(prompt_for_paths(left, PathPromptOptions{ .title = "Import", .directory = "/projects",
+    .files = true, .directories = true, .multiple = true }, opened));
+  assert(prompt_for_new_path(right, save, saved));
+  TestPathPrompt first = test_pending_path_prompt(left);
+  TestPathPrompt second = test_pending_path_prompt(right);
+  assert(first.id != 0 && first.id != second.id && second.id != 0);
+  assert(first.title == "Import" && first.directory == "/projects" && !first.saving);
+  assert(first.files && first.directories && first.multiple && first.suggested_name == null);
+  assert(second.saving && second.title == save.title && second.directory == save.directory);
+  assert(second.suggested_name == save.suggested_name && !second.multiple);
+  assert(!prompt_for_new_path(left, save, saved));
+  assert(!test_answer_path_prompt(left, second.id, Ok(["/wrong"])));
+  assert(!test_answer_path_prompt(right, second.id, Ok(["/one", "/two"])));
+  assert(!test_answer_path_prompt(right, second.id, Ok([""])));
+  assert(responses.opened == 0 && responses.saved == 0);
+  assert(test_answer_path_prompt(right, second.id, Ok(["/exports/mix.wav"])));
+  assert(responses.saved == 1 && responses.path == "/exports/mix.wav");
+  assert(test_answer_path_prompt(left, first.id, Ok(["/projects/東京.wav", "/projects/Session"])));
+  assert(responses.opened == 1 && responses.paths.len == 2);
+  assert(responses.paths[0] == "/projects/東京.wav" && responses.paths[1] == "/projects/Session");
+  assert(!test_answer_path_prompt(left, first.id, Ok([])));
+
+  assert(prompt_for_new_path(right, save, saved));
+  second = test_pending_path_prompt(right);
+  assert(test_answer_path_prompt(right, second.id, Ok([])));
+  assert(responses.saved == 2 && responses.path == null);
+
+  assert(prompt_for_paths(left, PathPromptOptions{}, (Result<string[]> result) => {
+    assert(test_pending_path_prompt(left).id == 0);
+    assert(result.is_err() && result.error() == "Picker unavailable");
+    assert(prompt_for_paths(left, PathPromptOptions{ .directories = true }, opened));
+  }));
+  TestPathPrompt failing = test_pending_path_prompt(left);
+  assert(failing.files && !failing.directories && !failing.multiple);
+  assert(test_answer_path_prompt(left, failing.id, Err("Picker unavailable")));
+  TestPathPrompt replacement = test_pending_path_prompt(left);
+  assert(replacement.id != 0 && replacement.id != failing.id && replacement.directories && !replacement.files);
+  assert(!test_answer_path_prompt(left, failing.id, Ok([])));
+  cancel_path_prompt(left);
+  assert(test_pending_path_prompt(left).id == 0 && responses.opened == 1);
+  assert(!test_answer_path_prompt(left, replacement.id, Ok(["/stale"])));
+
+  assert(prompt_for_paths(left, PathPromptOptions{}, opened));
+  first = test_pending_path_prompt(left);
+  close_window(left);
+  assert(test_pending_path_prompt(left).id == 0);
+  assert(!test_answer_path_prompt(left, first.id, Ok(["/closed"])));
+  assert(responses.opened == 1 && app.path_prompts.len == 0);
+  assert(prompt_for_paths(right, PathPromptOptions{}, (Result<string[]> result) => {
+    assert(false, result.is_err() ? result.error() : "Picker answered after quit");
+  }));
+  second = test_pending_path_prompt(right);
+  quit();
+  assert(!test_answer_path_prompt(right, second.id, Ok([])));
+  cancel_path_prompt(right);
+  assert(!prompt_for_new_path(right, save, saved));
+  return 0;
+}
+
+int main() {
+  assert(run_headless(exercise) == 0);
+  return 0;
+}

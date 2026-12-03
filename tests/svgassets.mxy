@@ -1,0 +1,197 @@
+#include "ui.mxy"
+#include <time.h>
+#if defined(_WIN32)
+#include <windows.h>
+#else
+extern int nanosleep(const struct timespec *delay, struct timespec *left);
+#endif
+using ui;
+
+struct RasterFrame {
+  uint64_t id;
+  uint32_t index;
+  uint32_t width;
+  uint32_t height;
+  const uint8_t *pixels;
+  double delay;
+}
+
+extern const void *mx_asset_request_svg(const char *source, int inline_data, uint32_t width,
+  uint32_t height, int fit, float width_points, float height_points, int *state, uint64_t *ticket);
+extern void mx_asset_close(const void *asset);
+extern int mx_asset_frame(const void *asset, double time, RasterFrame *frame);
+
+static string file = "tests/assets/vector.svg";
+static string inline_svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 10'>"
+  "<path fill='#e02030' d='M0 0h10v10H0z'/><path fill='#10c060' d='M10 0h10v10H10z'/></svg>";
+
+static ImageState settle(uint64_t ticket) {
+  assert(ticket != 0);
+  for i in 0..2500 {
+    ImageState state = (ImageState)mx_asset_ticket_status(ticket);
+    if (state != ImageState::Loading) return state;
+#if defined(_WIN32)
+    Sleep(2);
+#else
+    struct timespec delay = {0};
+    delay.tv_nsec = 2000000;
+    nanosleep(&delay, null);
+#endif
+  }
+  return ImageState::Loading;
+}
+
+static uint64_t validate(const void *asset, uint32_t width, uint32_t height) {
+  RasterFrame frame = {};
+  assert(asset != null && mx_asset_frame(asset, 0, &frame));
+  assert(frame.width == width && frame.height == height && frame.delay == 0);
+  assert(frame.pixels[0] == 224 && frame.pixels[1] == 32 && frame.pixels[3] == 255);
+  long right = (width - 1) * 4;
+  assert(frame.pixels[right] == 16 && frame.pixels[right + 1] == 192);
+  return frame.id;
+}
+
+static void forgotten_tickets() {
+  int state = 0;
+  uint64_t old = 0, next = 0;
+  int fit = (int)ImageFit::Contain;
+  assert(mx_asset_request_svg(file, 0, 512, 256, fit, 0, 0, &state, &old) == null);
+  assert(state == (int)ImageState::Loading && old != 0);
+  mx_asset_forget(file);
+  assert(mx_asset_ticket_status(old) == (int)ImageState::Missing);
+  assert(mx_asset_request_svg(file, 0, 512, 256, fit, 0, 0, &state, &next) == null);
+  assert(state == (int)ImageState::Loading && next != 0 && next != old);
+  assert(settle(next) == ImageState::Ready);
+  assert(mx_asset_ticket_status(old) == (int)ImageState::Missing);
+  const void *fresh = mx_asset_request_svg(file, 0, 512, 256, fit, 0, 0, &state, &next);
+  defer mx_asset_close(fresh);
+  assert(state == (int)ImageState::Ready && validate(fresh, 512, 256) != old);
+  mx_asset_forget(file);
+}
+
+static void sizes(string source, int inline_data) {
+  int state = 0;
+  uint64_t ticket = 0;
+  int fit = (int)ImageFit::Contain;
+  assert(mx_asset_request_svg(source, inline_data, 80, 40, fit, 0, 0, &state, &ticket) == null);
+  assert(state == (int)ImageState::Loading && settle(ticket) == ImageState::Ready);
+  const void *small = mx_asset_request_svg(source, inline_data, 80, 40, fit, 0, 0, &state, &ticket);
+  defer mx_asset_close(small);
+  assert(state == (int)ImageState::Ready && ticket == 0);
+  uint64_t old_id = validate(small, 80, 40);
+
+  const void *fallback = mx_asset_request_svg(source, inline_data, 120, 60, fit, 0, 0, &state, &ticket);
+  assert(state == (int)ImageState::Resizing && fallback == small);
+  mx_asset_close(fallback);
+  assert(settle(ticket) == ImageState::Ready);
+  const void *exact = mx_asset_request_svg(source, inline_data, 120, 60, fit, 0, 0, &state, &ticket);
+  assert(state == (int)ImageState::Ready && validate(exact, 120, 60) != old_id);
+  mx_asset_close(exact);
+
+  // A substantially different viewport cannot use the old contain crop.
+  assert(mx_asset_request_svg(source, inline_data, 60, 120, fit, 0, 0, &state, &ticket) == null);
+  assert(state == (int)ImageState::Loading && settle(ticket) == ImageState::Ready);
+  if (inline_data != 0) return;
+
+  mx_asset_forget(source);
+  assert(mx_asset_request_svg(source, inline_data, 120, 60, fit, 0, 0, &state, &ticket) == null);
+  assert(state == (int)ImageState::Loading && settle(ticket) == ImageState::Ready);
+  exact = mx_asset_request_svg(source, inline_data, 120, 60, fit, 0, 0, &state, &ticket);
+  assert(state == (int)ImageState::Ready && validate(exact, 120, 60) != old_id);
+  mx_asset_close(exact);
+}
+
+static void intrinsic_sizes() {
+  int state = 0;
+  uint64_t ticket = 0;
+  int fit = (int)ImageFit::None;
+  assert(mx_asset_request_svg(inline_svg, 1, 80, 40, fit, 40, 20, &state, &ticket) == null);
+  assert(state == (int)ImageState::Loading && settle(ticket) == ImageState::Ready);
+  const void *small = mx_asset_request_svg(inline_svg, 1, 80, 40, fit, 40, 20, &state, &ticket);
+  defer mx_asset_close(small);
+  RasterFrame first = {};
+  assert(state == (int)ImageState::Ready && mx_asset_frame(small, 0, &first));
+  assert(first.pixels[30 * 4 + 1] == 192 && first.pixels[45 * 4 + 3] == 0);
+
+  // Equal raster sizes can describe different logical viewports at different DPI.
+  assert(mx_asset_request_svg(inline_svg, 1, 80, 40, fit, 20, 10, &state, &ticket) == null);
+  assert(state == (int)ImageState::Loading && settle(ticket) == ImageState::Ready);
+  const void *large = mx_asset_request_svg(inline_svg, 1, 80, 40, fit, 20, 10, &state, &ticket);
+  defer mx_asset_close(large);
+  assert(state == (int)ImageState::Ready && validate(large, 80, 40) != first.id);
+
+  // A resolution change with the same logical viewport may reuse the old crop.
+  const void *fallback = mx_asset_request_svg(inline_svg, 1, 160, 80, fit, 20, 10, &state, &ticket);
+  defer mx_asset_close(fallback);
+  assert(state == (int)ImageState::Resizing && fallback == large);
+  assert(settle(ticket) == ImageState::Ready);
+}
+
+static void draw_probe(int token, void *native, float width, float height, double time) {
+  (void)token;
+  (void)time;
+  Bounds view = bounds(0, 0, width, height);
+  ImagePass images = ImagePass{ .decode_in_background = true };
+  Canvas frame = Canvas{ .native = native, .bounds = view, .clip = view, .opacity = 1, .images = &images };
+  paint_quad(frame, view, Paint{ .fill = rgb(0x203040) });
+  SvgStyle original = SvgStyle{ .fit = ImageFit::Contain };
+  assert(paint_svg_state(frame, file, bounds(10, 20, 60, 30), original) == ImageState::Ready);
+  SvgStyle rotated = original;
+  rotated.tinted = true;
+  rotated.tint = rgb(0x60a0e0);
+  rotated.transform = svg_transform(1.5707963f, 1, 1, Point{});
+  assert(paint_svg_data_state(frame, inline_svg, bounds(80, 26, 30, 15), rotated) == ImageState::Resizing);
+  assert(images.vectors.len == 1);
+}
+
+ref struct SvgProbe {
+  int phase;
+  bool first_loading;
+  bool reused;
+  bool done;
+}
+
+static void live() {
+  mx_asset_forget(file);
+  SvgProbe model = SvgProbe{};
+  assert(run((App app) => {
+    Window window = open_window(app, WindowOptions{ .title = "Moxy SVG test",
+      .width = 210, .height = 130 }, (Window live) => {
+      (void)live;
+      return canvas((Canvas frame) => {
+        bool large = model.phase == 1;
+        Bounds box = bounds(frame.bounds.x + 10, frame.bounds.y + 10,
+          large ? 84 : 44, large ? 42 : 22);
+        ImageState state = paint_svg_state(frame, file, box, SvgStyle{ .fit = ImageFit::Contain });
+        if (model.phase == 0 && state == ImageState::Loading) model.first_loading = true;
+        if (model.phase == 0 && state == ImageState::Ready) {
+          assert(model.first_loading);
+          model.phase = -1;
+          after(0, () => {
+            model.phase = 1;
+            redraw_surface(live);
+          });
+        } else if (model.phase == 1) {
+          if (state == ImageState::Resizing) model.reused = true;
+          if (state == ImageState::Ready) {
+            assert(model.reused);
+            model.done = true;
+            quit();
+          }
+        }
+      });
+    })!;
+    assert(window != null);
+    after(6, () => quit());
+  }) == 0);
+  assert(model.done);
+}
+
+void main(string[] args) {
+  forgotten_tickets();
+  sizes(file, 0);
+  sizes(inline_svg, 1);
+  intrinsic_sizes();
+  if (args.len == 2 && args[1] == "--live") live();
+  else if (args.len == 2) assert(mxp_snapshot(args[1], 120, 72, draw_probe));
+}

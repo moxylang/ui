@@ -1,0 +1,241 @@
+#include "ui.mxy"
+#include <time.h>
+#if defined(_WIN32)
+#include <windows.h>
+#else
+extern int nanosleep(const struct timespec *delay, struct timespec *left);
+#endif
+using ui;
+
+struct DecodedImage {
+  uint64_t id;
+  uint32_t index;
+  uint32_t width;
+  uint32_t height;
+  const uint8_t *pixels;
+  double delay;
+}
+
+extern const void *mx_asset_request(const char *path, int *state);
+extern void mx_asset_close(const void *asset);
+extern int mx_asset_frame(const void *asset, double time, DecodedImage *frame);
+
+static void wait_tick() {
+#if defined(_WIN32)
+  Sleep(2);
+#else
+  struct timespec delay = {0};
+  delay.tv_nsec = 2000000;
+  nanosleep(&delay, null);
+#endif
+}
+
+static ImageState settle(string path) {
+  for i in 0..2500 {
+    ImageState state = (ImageState)mx_asset_status(path);
+    if (state != ImageState::Loading) return state;
+    wait_tick();
+  }
+  return ImageState::Loading;
+}
+
+static string fixture = "tests/assets/pixel.png";
+static string vector = "tests/assets/vector.svg";
+static string absent = "tests/assets/image-must-not-exist.png";
+
+static void loaded() {
+  assert(mx_asset_status(fixture) == (int)ImageState::Missing);
+  assert(mx_asset_load(fixture) == (int)ImageState::Loading);
+  assert(settle(fixture) == ImageState::Ready);
+  int status = 0;
+  const void *first = mx_asset_request(fixture, &status);
+  assert(first != null && status == (int)ImageState::Ready);
+  defer mx_asset_close(first);
+
+  const void *shared = mx_asset_request(fixture, &status);
+  assert(shared == first && status == (int)ImageState::Ready);
+  mx_asset_close(shared);
+
+  DecodedImage frame = {};
+  assert(mx_asset_frame(first, 20, &frame));
+  assert(frame.width == 2 && frame.height == 2 && frame.delay == 0);
+  assert(frame.pixels[0] == 60 && frame.pixels[1] == 30 && frame.pixels[2] == 120);
+  assert(frame.pixels[3] == 128);
+  uint64_t old_id = frame.id;
+  mx_asset_forget(fixture);
+  assert(mx_asset_status(fixture) == (int)ImageState::Missing);
+  assert(mx_asset_frame(first, 0, &frame) && frame.id == old_id);
+
+  assert(mx_asset_load(fixture) == (int)ImageState::Loading);
+  assert(settle(fixture) == ImageState::Ready);
+  const void *next = mx_asset_request(fixture, &status);
+  assert(next != null);
+  defer mx_asset_close(next);
+  assert(mx_asset_frame(next, 0, &frame) && frame.id != old_id);
+}
+
+static void failed() {
+  string missing = absent;
+  assert(mx_asset_load(missing) == (int)ImageState::Loading);
+  assert(settle(missing) == ImageState::Failed);
+  assert(mx_asset_load(missing) == (int)ImageState::Failed);
+  mx_asset_forget(missing);
+  assert(mx_asset_load(missing) == (int)ImageState::Loading);
+  assert(settle(missing) == ImageState::Failed);
+}
+
+static Element replacement(string id) {
+  Element marker = div();
+  marker.id = id;
+  marker.style.width = px(17);
+  marker.style.height = px(9);
+  return marker;
+}
+
+static IntrinsicImageOptions intrinsic_options() {
+  return IntrinsicImageOptions{
+    .style = ImageStyle{ .fit = ImageFit::Contain }, .description = "Two-color test image",
+    .loading = () => replacement("pending"), .fallback = () => replacement("failed"),
+  };
+}
+
+static void intrinsic_layout() {
+  Window window = test_window(80, 80, (Window unused) => {
+    (void)unused;
+    return div();
+  })!;
+  ImageInfo bitmap = image_info(window, fixture);
+  assert(bitmap.state == ImageState::Ready && bitmap.size.w == 2 && bitmap.size.h == 2);
+  ImageInfo svg = image_info(window, vector);
+  assert(svg.state == ImageState::Ready && svg.size.w == 20 && svg.size.h == 10);
+  ImageInfo missing = image_info(window, absent);
+  assert(missing.state == ImageState::Failed && missing.size.w == 0 && missing.size.h == 0);
+
+  IntrinsicImageOptions options = intrinsic_options();
+  Element natural = intrinsic_image(window, vector, options);
+  Element thumb = intrinsic_image(window, fixture, options);
+  Element wide = intrinsic_image(window, vector, options);
+  wide.style.width = px(40);
+  Element tall = intrinsic_image(window, vector, options);
+  tall.style.height = px(15);
+  Element fixed = intrinsic_image(window, vector, options);
+  fixed.style.width = px(12);
+  fixed.style.height = px(16);
+  fixed.style.aspect_ratio = 0.75f;
+  Element failed = intrinsic_image(window, absent, options);
+  assert(failed.children.len == 1 && failed.children[0].id == "failed");
+
+  Element group = children(row(), [natural, thumb, wide, tall, fixed, failed]);
+  group.style.align = Align::Start;
+  layout(group, bounds(0, 0, 160, 60), {});
+  assert(natural.bounds.w == 20 && natural.bounds.h == 10);
+  assert(natural.access.role == Role::Image && natural.access.label == options.description);
+  assert(thumb.bounds.w == 2 && thumb.bounds.h == 2);
+  assert(wide.bounds.w == 40 && wide.bounds.h == 20 && wide.style.height.unit == Unit::Auto);
+  assert(tall.bounds.w == 30 && tall.bounds.h == 15 && tall.style.width.unit == Unit::Auto);
+  assert(fixed.bounds.w == 12 && fixed.bounds.h == 16 && fixed.style.aspect_ratio == 0.75f);
+  assert(failed.bounds.w == 17 && failed.bounds.h == 9);
+
+  wide.style.width = px(60);
+  layout(child(stack(), wide), bounds(0, 0, 160, 60), {});
+  assert(wide.bounds.w == 60 && wide.bounds.h == 30);
+  layout(child(grid_tracks([track(grid_auto())], [track(grid_auto())]), natural),
+    bounds(0, 0, 160, 60), {});
+  assert(natural.bounds.w == 20 && natural.bounds.h == 10);
+}
+
+static void draw_probe(int token, void *frame, float width, float height, double time) {
+  (void)token;
+  (void)time;
+  Bounds rect = bounds(0, 0, width, height);
+  ImagePass images = ImagePass{ .decode_in_background = true };
+  Canvas canvas = Canvas{ .native = frame, .bounds = rect, .clip = rect,
+    .opacity = 1, .images = &images };
+  paint_quad(canvas, rect, Paint{ .fill = rgb(0x203040) });
+  assert(paint_image_state(canvas, fixture, rect, 0, ImageFit::Contain) == ImageState::Ready);
+}
+
+ref struct LiveImage {
+  int phase;
+  bool paint_waited;
+  bool view_waited;
+  bool complete;
+}
+
+static void live_probe() {
+  mx_asset_forget(fixture);
+  LiveImage model = LiveImage{};
+  assert(run((App app) => {
+    Window window = open_window(app, WindowOptions{ .title = "Moxy image test",
+      .width = 180, .height = 100 }, (Window live) => {
+      if (model.phase == 1 && load_image(live, fixture) == ImageState::Loading)
+        model.view_waited = true;
+      return canvas((Canvas frame) => {
+        ImageState state = paint_image_state(frame, fixture, frame.bounds, 0, ImageFit::Contain);
+        if (model.phase == 0 && state == ImageState::Loading) model.paint_waited = true;
+        if (model.phase == 0 && state == ImageState::Ready) {
+          assert(model.paint_waited);
+          model.phase = -1;
+          after(0, () => {
+            model.phase = 1;
+            reload_image(live, fixture);
+          });
+        } else if (model.phase == 1 && state == ImageState::Ready) {
+          assert(model.view_waited);
+          model.complete = true;
+          quit();
+        }
+      });
+    })!;
+    assert(window != null);
+    after(6, () => quit());
+  }) == 0);
+  assert(model.complete);
+}
+
+ref struct IntrinsicProbe {
+  bool vector_waited;
+  bool missing_waited;
+  bool complete;
+}
+
+static void live_intrinsic() {
+  mx_asset_forget(vector);
+  mx_asset_forget(absent);
+  IntrinsicProbe model = IntrinsicProbe{};
+  assert(run((App app) => {
+    Window window = open_window(app, WindowOptions{ .title = "Moxy intrinsic image test",
+      .width = 180, .height = 100 }, (Window live) => {
+      IntrinsicImageOptions options = intrinsic_options();
+      Element artwork = intrinsic_image(live, vector, options);
+      Element missing = intrinsic_image(live, absent, options);
+      model.vector_waited = model.vector_waited ||
+        (artwork.children.len == 1 && artwork.children[0].id == "pending");
+      model.missing_waited = model.missing_waited ||
+        (missing.children.len == 1 && missing.children[0].id == "pending");
+      Element root = children(div(), [artwork, missing]);
+      root.draw = (Canvas frame) => {
+        if (frame.native != null && artwork.access.role == Role::Image && missing.children.len == 1 &&
+            missing.children[0].id == "failed") {
+          assert(model.vector_waited && model.missing_waited);
+          assert(artwork.bounds.w == 20 && artwork.bounds.h == 10);
+          model.complete = true;
+          quit();
+        }
+      };
+      return root;
+    })!;
+    assert(window != null);
+    after(6, () => quit());
+  }) == 0);
+  assert(model.complete);
+}
+
+void main(string[] args) {
+  loaded();
+  failed();
+  intrinsic_layout();
+  if (args.len == 2 && args[1] == "--intrinsic") live_intrinsic();
+  else if (args.len == 2 && args[1] == "--live") live_probe();
+  else if (args.len == 2) assert(mxp_snapshot(args[1], 40, 32, draw_probe));
+}

@@ -1,0 +1,245 @@
+namespace ui {
+  enum ImageFit { Stretch, Contain, Cover, ScaleDown, None }
+  enum ImageState { Missing, Loading, Ready, Failed, Resizing }
+
+  struct ImageStyle {
+    ImageFit fit;
+    float radius;
+    Corners corner_radii;
+    bool grayscale;
+  }
+
+  struct ImageInfo {
+    ImageState state;
+    Size size;
+  }
+
+  struct IntrinsicImageOptions {
+    ImageStyle style;
+    string description;
+    fn() -> Element loading;
+    fn() -> Element fallback;
+  }
+
+  struct ImageKey {
+    string element_id;
+    string path;
+  }
+
+  struct ImageClock {
+    double elapsed;
+    double observed;
+    int epoch;
+    bool active;
+  }
+
+  struct ImagePass {
+    map[ImageKey, ImageClock] previous;
+    map[ImageKey, ImageClock] current;
+    int epoch;
+    bool active;
+    bool decode_in_background;
+    map[string, bool] pending;
+    map[uint64_t, bool] vectors;
+    double delay;
+  }
+
+  static NativeSurfacePaint image_paint(Canvas frame, Bounds rect, ImageStyle style) {
+    NativeSurfacePaint paint = surface_paint(frame, rect, style.radius, style.fit);
+    paint.corner_radii = clamped_radii(style.corner_radii, rect);
+    paint.grayscale = style.grayscale;
+    return paint;
+  }
+
+  static ImageState draw_image(Canvas frame, string path, Bounds rect, ImageStyle style,
+    double seconds, double *delay) {
+    Bounds visible = intersect(frame.clip, rect);
+    if (frame.native == null || path == null || visible.w <= 0 || visible.h <= 0 || frame.opacity <= 0)
+      return ImageState::Failed;
+    if (path.lower().ends_with(".svg")) {
+      return paint_svg_state(frame, path, rect, SvgStyle{ .fit = style.fit, .radius = style.radius,
+        .corner_radii = style.corner_radii, .grayscale = style.grayscale });
+    }
+    NativeSurfacePaint paint = image_paint(frame, rect, style);
+    ImagePass *pass = frame.images;
+    if (pass != null && pass->decode_in_background) {
+      ImageState status = (ImageState)mxp_image_cached(frame.native, path, &paint, seconds, delay);
+      if (status == ImageState::Loading) pass->pending[path] = true;
+      return status;
+    }
+    return mxp_image(frame.native, path, &paint, seconds, delay) != 0
+      ? ImageState::Ready : ImageState::Failed;
+  }
+
+  ImageState paint_image_at_state(Canvas frame, string path, Bounds rect, float radius, ImageFit fit,
+    double seconds) {
+    return paint_styled_image_at_state(frame, path, rect, ImageStyle{ .fit = fit, .radius = radius },
+      seconds);
+  }
+
+  ImageState paint_styled_image_at_state(Canvas frame, string path, Bounds rect, ImageStyle style,
+    double seconds) {
+    return draw_image(frame, path, rect, style, seconds, null);
+  }
+
+  bool paint_image_at(Canvas frame, string path, Bounds rect, float radius, ImageFit fit,
+    double seconds) {
+    return image_painted(paint_image_at_state(frame, path, rect, radius, fit, seconds));
+  }
+
+  ImageState paint_image_state(Canvas frame, string path, Bounds rect, float radius, ImageFit fit) {
+    return paint_styled_image_state(frame, path, rect, ImageStyle{ .fit = fit, .radius = radius });
+  }
+
+  ImageState paint_styled_image_state(Canvas frame, string path, Bounds rect, ImageStyle style) {
+    ImagePass *pass = frame.images;
+    Bounds visible = intersect(frame.clip, rect);
+    if (pass == null || frame.native == null || path == null || visible.w <= 0 || visible.h <= 0) {
+      return paint_styled_image_at_state(frame, path, rect, style, 0);
+    }
+    ImageKey key = ImageKey{ .element_id = frame.element_id, .path = path };
+    ImageClock clock = pass->previous.get_or(key, ImageClock{0});
+    if (clock.active && pass->active && clock.epoch == pass->epoch && frame.time > clock.observed) {
+      clock.elapsed += frame.time - clock.observed;
+    }
+    double delay = 0;
+    ImageState status = draw_image(frame, path, rect, style, clock.elapsed, &delay);
+    if (status == ImageState::Ready && delay > 0) {
+      clock.observed = frame.time;
+      clock.epoch = pass->epoch;
+      clock.active = pass->active;
+      pass->current[key] = clock;
+      if (pass->active && (pass->delay == 0 || delay < pass->delay)) pass->delay = delay;
+    }
+    return status;
+  }
+
+  bool paint_image(Canvas frame, string path, Bounds rect, float radius, ImageFit fit) {
+    return image_painted(paint_image_state(frame, path, rect, radius, fit));
+  }
+
+  bool paint_styled_image(Canvas frame, string path, Bounds rect, ImageStyle style) {
+    return image_painted(paint_styled_image_state(frame, path, rect, style));
+  }
+
+  bool image_painted(ImageState state) {
+    return state == ImageState::Ready || state == ImageState::Resizing;
+  }
+
+  ImageState load_image(Window? window, string path) {
+    if (window == null || window.closed || path == null) return ImageState::Failed;
+    App? app = window.app;
+    if (window.token == 0 || app == null || !app.work_notifications ||
+        path.lower().ends_with(".svg")) return ImageState::Missing;
+    ImageState state = (ImageState)mx_asset_load(path);
+    if (state == ImageState::Loading) window.image_view_waiting[path] = true;
+    return state;
+  }
+
+  ImageInfo image_info(Window? window, string path) {
+    if (window == null || window.closed || path == null) return ImageInfo{ .state = ImageState::Failed };
+    App? app = window.app;
+    bool synchronous = window.token == 0 || app == null || !app.work_notifications;
+    ImageInfo info = {};
+    info.state = (ImageState)mx_asset_info(path, path.lower().ends_with(".svg"), synchronous, &info.size);
+    if (info.state == ImageState::Loading) window.image_view_waiting[path] = true;
+    return info;
+  }
+
+  void reload_image(Window window, string path) {
+    if (path == null) return;
+    mx_asset_forget(path);
+    invalidate(window);
+  }
+
+  static bool image_wait_changed(map[string, bool] waiting) {
+    for path, pending in waiting {
+      if (pending && mx_asset_status(path) != (int)ImageState::Loading) return true;
+    }
+    return false;
+  }
+
+  static bool svg_wait_changed(map[uint64_t, bool] waiting) {
+    for ticket, pending in waiting {
+      if (pending && mx_asset_ticket_status(ticket) != (int)ImageState::Loading) return true;
+    }
+    return false;
+  }
+
+  static void image_assets_ready() {
+    App? app = running;
+    if (app == null || app.stopping) return;
+    for window in app.windows {
+      if (image_wait_changed(window.image_view_waiting)) invalidate(window);
+      else if (image_wait_changed(window.image_waiting) || svg_wait_changed(window.svg_waiting))
+        mxp_redraw(window.token);
+    }
+  }
+
+  static void cancel_images(Window window) {
+    if (window.image_timer != 0) cancel_task(window.image_timer);
+    window.image_timer = 0;
+  }
+
+  static void finish_images(Window window, ImagePass *pass) {
+    if (window.closed) return;
+    window.image_waiting = pass->pending;
+    window.svg_waiting = pass->vectors;
+    window.image_clocks = pass->current;
+    if (pass->delay <= 0) {
+      cancel_images(window);
+      return;
+    }
+    double due = window.time + pass->delay;
+    if (window.image_timer != 0 && window.image_due <= due + 0.001) return;
+    cancel_images(window);
+    Observer target = Observer{ .window = window };
+    window.image_due = due;
+    window.image_timer = after(pass->delay, () => {
+      Window? live = target.window;
+      if (live != null && !live.closed) {
+        live.image_timer = 0;
+        mxp_redraw(live.token);
+      }
+    });
+  }
+
+  Element image(string source, float height, float radius, ImageFit fit) {
+    return styled_image(source, height, ImageStyle{ .fit = fit, .radius = radius });
+  }
+
+  Element styled_image(string source, float height, ImageStyle style) {
+    Element result = canvas((Canvas frame) => {
+      paint_styled_image(frame, source, frame.bounds, style);
+    });
+    result.style.height = px(height);
+    return result;
+  }
+
+  Element intrinsic_image(Window window, string source, IntrinsicImageOptions options) {
+    ImageInfo info = image_info(window, source);
+    Element result = stack();
+    if (info.state == ImageState::Ready) {
+      ImageStyle style = options.style;
+      result.image_size = info.size;
+      if (options.description != null && !options.description.is_empty()) {
+        result.access = Accessibility{ .role = Role::Image, .label = options.description };
+      }
+      result.draw = (Canvas frame) => { paint_styled_image(frame, source, frame.bounds, style); };
+    } else {
+      fn() -> Element replacement = info.state == ImageState::Loading ? options.loading : options.fallback;
+      if (replacement != null) child(result, replacement());
+    }
+    return result;
+  }
+}
+
+extern int mxp_image(void *frame, const char *path, const ui::NativeSurfacePaint *paint,
+  double time, double *delay);
+extern int mxp_image_cached(void *frame, const char *path, const ui::NativeSurfacePaint *paint,
+  double time, double *delay);
+extern int mx_asset_status(const char *path);
+extern int mx_asset_load(const char *path);
+extern int mx_asset_info(const char *path, int vector, int synchronous, ui::Size *size);
+extern int mx_asset_ticket_status(uint64_t ticket);
+extern void mx_asset_forget(const char *path);

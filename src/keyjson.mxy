@@ -1,0 +1,247 @@
+#include <errno.h>
+#include <locale.h>
+#include <math.h>
+#include <stdlib.h>
+
+namespace ui {
+  ref struct KeymapReader { string source; long at; string error; }
+
+  static char json_peek(KeymapReader reader) {
+    return reader.at < reader.source.len ? reader.source[reader.at] : 0;
+  }
+
+  static void json_error(KeymapReader reader, string message) {
+    if (reader.error != null) return;
+    long line = 1, column = 1;
+    for i in 0..reader.at {
+      if (reader.source[i] == '\n') { line++; column = 1; }
+      else column++;
+    }
+    reader.error = "Line \(line), column \(column): \(message)";
+  }
+
+  static void json_space(KeymapReader reader) {
+    while (reader.at < reader.source.len) {
+      if (key_space(json_peek(reader))) { reader.at++; continue; }
+      if (json_peek(reader) != '/' || reader.at + 1 >= reader.source.len) return;
+      char next = reader.source[reader.at + 1];
+      if (next == '/') {
+        reader.at += 2;
+        while (reader.at < reader.source.len && json_peek(reader) != '\n') reader.at++;
+      } else if (next == '*') {
+        reader.at += 2;
+        while (reader.at + 1 < reader.source.len &&
+            (json_peek(reader) != '*' || reader.source[reader.at + 1] != '/')) reader.at++;
+        if (reader.at + 1 >= reader.source.len) {
+          json_error(reader, "Unterminated comment");
+          return;
+        }
+        reader.at += 2;
+      } else return;
+    }
+  }
+
+  static bool json_take(KeymapReader reader, char expected) {
+    if (json_peek(reader) != expected) return false;
+    reader.at++;
+    return true;
+  }
+
+  static int json_hex(KeymapReader reader) {
+    int value = 0;
+    for i in 0..4 {
+      char c = json_peek(reader);
+      int digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10
+        : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+      if (digit < 0) { json_error(reader, "Expected four hexadecimal digits"); return -1; }
+      value = value * 16 + digit;
+      reader.at++;
+    }
+    return value;
+  }
+
+  static string json_unicode(KeymapReader reader) {
+    int value = json_hex(reader);
+    if (value < 0) return null;
+    if (value >= 0xd800 && value <= 0xdbff) {
+      if (!json_take(reader, '\\') || !json_take(reader, 'u')) {
+        json_error(reader, "Expected a low surrogate");
+        return null;
+      }
+      int low = json_hex(reader);
+      if (low < 0xdc00 || low > 0xdfff) {
+        json_error(reader, "Invalid low surrogate");
+        return null;
+      }
+      value = 0x10000 + ((value - 0xd800) << 10) + (low - 0xdc00);
+    }
+    if (value == 0 || (value >= 0xdc00 && value <= 0xdfff)) {
+      json_error(reader, "Invalid Unicode string character");
+      return null;
+    }
+    char bytes[5] = {0};
+    if (value <= 0x7f) {
+      bytes[0] = (char)value;
+    } else if (value <= 0x7ff) {
+      bytes[0] = (char)(0xc0 | (value >> 6));
+      bytes[1] = (char)(0x80 | (value & 63));
+    } else if (value <= 0xffff) {
+      bytes[0] = (char)(0xe0 | (value >> 12));
+      bytes[1] = (char)(0x80 | ((value >> 6) & 63));
+      bytes[2] = (char)(0x80 | (value & 63));
+    } else {
+      bytes[0] = (char)(0xf0 | (value >> 18));
+      bytes[1] = (char)(0x80 | ((value >> 12) & 63));
+      bytes[2] = (char)(0x80 | ((value >> 6) & 63));
+      bytes[3] = (char)(0x80 | (value & 63));
+    }
+    return string(bytes);
+  }
+
+  static string json_escape(KeymapReader reader) {
+    if (reader.at == reader.source.len) { json_error(reader, "Unterminated escape"); return null; }
+    char value = reader.source[reader.at++];
+    match value {
+      '"' => return "\"",
+      '\\' => return "\\",
+      '/' => return "/",
+      'b' => return "\b",
+      'f' => return "\f",
+      'n' => return "\n",
+      'r' => return "\r",
+      't' => return "\t",
+      'u' => return json_unicode(reader),
+      _ => { json_error(reader, "Unknown string escape"); return null; },
+    }
+  }
+
+  static string json_string(KeymapReader reader) {
+    if (!json_take(reader, '"')) { json_error(reader, "Expected a string"); return null; }
+    string value = "";
+    long start = reader.at;
+    while (reader.at < reader.source.len) {
+      unsigned char c = (unsigned char)json_peek(reader);
+      if (c == '"' || c == '\\') {
+        value += reader.source.slice(start, reader.at);
+        reader.at++;
+        if (c == '"') return value;
+        string escaped = json_escape(reader);
+        if (reader.error != null) return null;
+        value += escaped;
+        start = reader.at;
+      } else {
+        int width = utf8_width(reader.source, reader.at);
+        if (c < 0x20 || width == 0) { json_error(reader, "Invalid string character"); return null; }
+        reader.at += width;
+      }
+    }
+    json_error(reader, "Unterminated string");
+    return null;
+  }
+
+  static bool json_digits(KeymapReader reader) {
+    long start = reader.at;
+    while (json_peek(reader) >= '0' && json_peek(reader) <= '9') reader.at++;
+    return reader.at != start;
+  }
+
+  static ActionValue json_number(KeymapReader reader) {
+    long start = reader.at;
+    json_take(reader, '-');
+    bool valid = json_take(reader, '0') || json_digits(reader);
+    bool real = json_take(reader, '.');
+    if (real && !json_digits(reader)) valid = false;
+    if (json_take(reader, 'e') || json_take(reader, 'E')) {
+      real = true;
+      if (!json_take(reader, '+')) json_take(reader, '-');
+      if (!json_digits(reader)) valid = false;
+    }
+    if (valid) {
+      string text = reader.source.slice(start, reader.at);
+      char *end = null;
+      int *status = &errno;
+      if (real) {
+        struct lconv *locale = localeconv();
+        if (locale != null) text = text.replace(".", string(locale->decimal_point));
+        *status = 0;
+        double number = strtod(text, &end);
+        if (*status != ERANGE && end != null && *end == 0 && isfinite(number))
+          return ActionValue::Number(number);
+      } else {
+        *status = 0;
+        long number = strtol(text, &end, 10);
+        if (*status != ERANGE && end != null && *end == 0) return ActionValue::Integer(number);
+      }
+    }
+    json_error(reader, "Invalid or out-of-range number");
+    return ActionValue::Empty;
+  }
+
+  static ActionValue json_value(KeymapReader reader, int depth);
+
+  static ActionValue json_object(KeymapReader reader, int depth) {
+    map[string, ActionValue] values;
+    json_space(reader);
+    while (reader.error == null && !json_take(reader, '}')) {
+      string name = json_string(reader);
+      json_space(reader);
+      if (reader.error != null) break;
+      if (values.has(name)) { json_error(reader, "Duplicate field '\(name)'"); break; }
+      if (!json_take(reader, ':')) { json_error(reader, "Expected ':'"); break; }
+      values[name] = json_value(reader, depth + 1);
+      json_space(reader);
+      if (!json_take(reader, ',')) {
+        if (!json_take(reader, '}')) json_error(reader, "Expected ',' or '}'");
+        break;
+      }
+      json_space(reader);
+    }
+    return ActionValue::Object(values);
+  }
+
+  static ActionValue json_array(KeymapReader reader, int depth) {
+    ActionValue[] values;
+    json_space(reader);
+    while (reader.error == null && !json_take(reader, ']')) {
+      values.push(json_value(reader, depth + 1));
+      json_space(reader);
+      if (!json_take(reader, ',')) {
+        if (!json_take(reader, ']')) json_error(reader, "Expected ',' or ']'");
+        break;
+      }
+      json_space(reader);
+    }
+    return ActionValue::Array(values);
+  }
+
+  static bool json_word(KeymapReader reader, string word) {
+    long end = reader.at + word.len;
+    if (end > reader.source.len || reader.source.slice(reader.at, end) != word) return false;
+    reader.at = end;
+    return true;
+  }
+
+  static ActionValue json_value(KeymapReader reader, int depth) {
+    if (depth > 64) { json_error(reader, "JSON nesting is too deep"); return ActionValue::Empty; }
+    json_space(reader);
+    if (json_take(reader, '{')) return json_object(reader, depth);
+    if (json_take(reader, '[')) return json_array(reader, depth);
+    char token = json_peek(reader);
+    if (token == '"') return ActionValue::Text(json_string(reader));
+    if (token == '-' || (token >= '0' && token <= '9')) return json_number(reader);
+    if (json_word(reader, "true")) return ActionValue::Flag(true);
+    if (json_word(reader, "false")) return ActionValue::Flag(false);
+    if (json_word(reader, "null")) return ActionValue::Empty;
+    json_error(reader, "Expected a JSON value");
+    return ActionValue::Empty;
+  }
+
+  static Result<ActionValue> keymap_json(string source) {
+    KeymapReader reader = KeymapReader{ .source = source };
+    ActionValue value = json_value(reader, 0);
+    json_space(reader);
+    if (reader.at != source.len) json_error(reader, "Unexpected trailing input");
+    if (reader.error != null) return Err(reader.error);
+    return Ok(value);
+  }
+}

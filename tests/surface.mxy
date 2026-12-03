@@ -1,0 +1,52 @@
+#include "ui.mxy"
+using ui;
+
+static uint8_t[] rows() {
+  return [255, 0, 0, 255, 255, 0, 0, 255, 17, 19, 23, 29,
+    0, 255, 0, 255, 0, 255, 0, 255];
+}
+
+static void stream_state() {
+  SurfaceStream stream = surface_stream();
+  SurfaceStream other = surface_stream();
+  assert(stream.id != 0 && stream.id != other.id);
+  uint8_t[] source = rows();
+  assert(!present_surface(null, stream, 2, 2, 7, source));
+  assert(!present_surface(null, stream, 2, 3, 12, source));
+  assert(!present_surface(null, stream, 8193, 1, 32772, source));
+  assert(stream.frame == null && stream.revision == 0);
+  assert(present_surface(null, stream, 2, 2, 12, source));
+  source[0] = 17;
+  SurfacePixels frame = stream.frame;
+  assert(stream.revision == 1 && frame.bytes[0] == 255 && frame.bytes[12] == 0);
+  assert(!present_surface(null, stream, 2, 3, 12, source));
+  assert(stream.frame == frame && stream.revision == 1);
+  clear_surface(null, stream);
+  assert(stream.frame == null);
+  assert(present_surface(null, stream, 2, 2, 12, source) && stream.revision == 2);
+}
+
+static void render_probe(string path) {
+  SurfaceStream stream = surface_stream();
+  assert(present_surface(null, stream, 2, 2, 12, rows()));
+  Window window = test_window(120, 60, (Window live) => {
+    (void)live;
+    return canvas((Canvas frame) => {
+      if (frame.native == null) return;
+      paint_quad(frame, frame.bounds, Paint{ .fill = rgb(0x202040) });
+      Canvas first = frame;
+      first.clip = bounds(10, 0, 46, 60);
+      assert(paint_surface(first, stream, bounds(4, 4, 48, 52), 0, ImageFit::Contain));
+      uint8_t[] overlay = [128, 128, 0, 128, 128, 128, 0, 128,
+        128, 128, 0, 128, 128, 128, 0, 128];
+      assert(present_surface(null, stream, 2, 2, 8, overlay));
+      assert(paint_surface(frame, stream, bounds(68, 10, 48, 40), 10, ImageFit::Cover));
+    });
+  })!;
+  assert(snapshot(window, path));
+}
+
+void main(string[] args) {
+  stream_state();
+  if (args.len == 2) render_probe(args[1]);
+}

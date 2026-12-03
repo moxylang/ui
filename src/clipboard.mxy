@@ -1,0 +1,140 @@
+namespace ui {
+  enum ClipboardStatus { ClipboardPng = 1, ClipboardEmpty, ClipboardUnavailable, ClipboardDenied,
+    ClipboardDib }
+
+  ref struct ImageClipboardRequest {
+    int id;
+    weak Window window;
+    bool writing;
+    fn(Result<SurfaceStream>) complete;
+  }
+
+  struct ClipboardEncode {
+    int token;
+    int id;
+    bool started;
+  }
+
+  static int image_clipboard_serial;
+
+  static bool image_clipboard_window(Window? window) {
+    if (window == null || window.closed) return false;
+    App? app = window.app;
+    return app != null && app == running && !app.stopping && app.image_clipboard == null;
+  }
+
+  static void clipboard_pixels(void *context, uint32_t width, uint32_t height,
+    const uint8_t *data, size_t length) {
+    SurfaceStream image = *(SurfaceStream *)context;
+    uint8_t[] pixels = [];
+    for i in 0..length { pixels.push(data[i]); }
+    present_surface(null, image, (int)width, (int)height, (int)width * 4, pixels);
+  }
+
+  static void image_clipboard_result(int id, int status, const uint8_t *bytes, size_t length) {
+    App? app = running;
+    if (app == null || app.stopping) return;
+    ImageClipboardRequest? request = app.image_clipboard;
+    if (request == null || request.id != id) return;
+    app.image_clipboard = null;
+    Window? window = request.window;
+    if (window == null || window.closed) return;
+    begin_entities(app);
+    defer finish_entities(app);
+    if (status == ClipboardEmpty) {
+      request.complete(Err("The clipboard has no supported image."));
+    } else if (status == ClipboardUnavailable) {
+      request.complete(Err("Image clipboard access is unavailable."));
+    } else if (status == ClipboardDenied) {
+      request.complete(Err("Image clipboard access was denied."));
+    } else if (request.writing && status == ClipboardPng) {
+      // a write's completion only looks at success, so any stream will do
+      request.complete(Ok(surface_stream()));
+    } else {
+      SurfaceStream image = surface_stream();
+      if ((status == ClipboardPng || status == ClipboardDib) &&
+          mx_clipboard_decode(bytes, length, status == ClipboardDib, &image, clipboard_pixels) != 0 &&
+          image.frame != null) {
+        request.complete(Ok(image));
+      } else {
+        request.complete(Err("The clipboard image could not be decoded."));
+      }
+    }
+  }
+
+  static void clipboard_encoded(void *context, const uint8_t *png, size_t length) {
+    ClipboardEncode *encode = (ClipboardEncode *)context;
+    encode->started = mxp_image_clipboard(encode->token, encode->id, png, length,
+      image_clipboard_result) != 0;
+  }
+
+  bool clipboard_copy_image(Window window, SurfaceStream? source, fn(Result<bool>) complete) {
+    if (!image_clipboard_window(window) || source == null || source.frame == null || complete == null)
+      return false;
+    App? app = window.app;
+    if (app == null) return false;
+    SurfacePixels frame = source.frame;
+    if ((uint64_t)frame.width * frame.height > 4096u * 4096u) return false;
+    HeadlessRuntime? host = app.headless;
+    if (host != null) {
+      host.clipboard = null;
+      host.clipboard_image = frame;
+      complete(Ok(true));
+      return true;
+    }
+    int id = ++image_clipboard_serial;
+    app.image_clipboard = ImageClipboardRequest{ .id = id, .window = window, .writing = true,
+      .complete = (Result<SurfaceStream> result) => {
+        if (result.is_err()) complete(Err(result.error()));
+        else complete(Ok(true));
+      } };
+    ClipboardEncode encode = ClipboardEncode{ .token = window.token, .id = id };
+    if (mx_clipboard_encode(frame.width, frame.height, frame.stride, frame.bytes,
+        frame.storage.len, &encode, clipboard_encoded) != 0 && encode.started) return true;
+    ImageClipboardRequest? pending = app.image_clipboard;
+    if (pending != null && pending.id == id) app.image_clipboard = null;
+    return false;
+  }
+
+  bool clipboard_paste_image(Window window, fn(Result<SurfaceStream>) complete) {
+    if (!image_clipboard_window(window) || complete == null) return false;
+    App? app = window.app;
+    if (app == null) return false;
+    HeadlessRuntime? host = app.headless;
+    if (host != null) {
+      SurfacePixels? pixels = host.clipboard_image;
+      if (pixels == null) {
+        complete(Err("The clipboard has no supported image."));
+      } else {
+        SurfaceStream image = surface_stream();
+        image.frame = pixels;
+        complete(Ok(image));
+      }
+      return true;
+    }
+    int id = ++image_clipboard_serial;
+    app.image_clipboard = ImageClipboardRequest{ .id = id, .window = window, .complete = complete };
+    if (mxp_image_clipboard(window.token, id, null, 0, image_clipboard_result) != 0) return true;
+    ImageClipboardRequest? pending = app.image_clipboard;
+    if (pending != null && pending.id == id) app.image_clipboard = null;
+    return false;
+  }
+
+  static void cancel_image_clipboard(Window window) {
+    App? app = window.app;
+    if (app == null) return;
+    ImageClipboardRequest? pending = app.image_clipboard;
+    if (pending == null || pending.window != window) return;
+    int id = pending.id;
+    app.image_clipboard = null;
+    mxp_cancel_image_clipboard(id);
+  }
+}
+
+extern int mx_clipboard_encode(uint32_t width, uint32_t height, size_t stride, const uint8_t *pixels,
+  size_t length, void *context, void (*emit)(void *, const uint8_t *, size_t));
+extern int mx_clipboard_decode(const uint8_t *bytes, size_t length, int dib,
+  void *context, void (*emit)(void *, uint32_t, uint32_t, const uint8_t *, size_t));
+extern int mxp_image_clipboard(int token, int request, const uint8_t *png, size_t length,
+  void (*complete)(int, int, const uint8_t *, size_t));
+extern void mxp_cancel_image_clipboard(int request);

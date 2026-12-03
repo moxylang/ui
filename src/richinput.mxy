@@ -1,0 +1,109 @@
+namespace ui {
+  TextInput rich_text_input(TextSpan[] spans) {
+    string[] parts = [];
+    TextFormatRange[] formats = null;
+    long start = 0;
+    for part in spans {
+      if (part.text == null || !part.text.len) continue;
+      long end = start + part.text.len;
+      add_format(&formats, start, end, normalize_format(TextFormat{
+        .size = part.size, .font = part.font, .face = part.face, .color = part.color,
+        .background = part.background, .effects = part.effects, .underline = part.underline,
+        .strikethrough = part.strikethrough,
+      }));
+      parts.push(part.text);
+      start = end;
+    }
+    TextInput input = text_input(parts.join(""));
+    input.rich = true;
+    input.style.formats = formats;
+    return input;
+  }
+
+  bool set_text_format(TextInput? input, long start, long end, TextFormat format) {
+    if (input == null) return false;
+    sync_text(input);
+    if (has_mark(input)) return false;
+    long from = text_position(input.value, start < end ? start : end);
+    long to = text_position(input.value, start > end ? start : end);
+    format = normalize_format(format);
+    if (from == to) {
+      if (from != input.cursor || from != input.anchor) return false;
+      input.rich = true;
+      input.style.typing = format;
+      input.style.typing_at = from;
+      input.style.typing_set = true;
+      return true;
+    }
+    TextFormatRange[] formats = splice_formats(input.style.formats, input.value.len, from, to,
+      to - from, format);
+    if (same_formats(input.style.formats, formats)) return false;
+    TextChange change = begin_text_change(input, from, "", "");
+    input.rich = true;
+    input.style.formats = formats;
+    input.style.typing_set = false;
+    record_text_change(input, change);
+    return true;
+  }
+
+  static bool range_has_effect(TextFormatRange[] formats, long from, long to, int effects) {
+    for (long i = first_format(formats, from); i < formats.len; i++) {
+      TextFormatRange range = formats[i];
+      if (range.start > from || (range.format.effects & effects) != effects) return false;
+      from = range.end;
+      if (from >= to) return true;
+    }
+    return false;
+  }
+
+  bool text_effect_active(TextInput? input, int effects) {
+    if (input == null || !effects) return false;
+    sync_text(input);
+    long from = first_byte(input), to = last_byte(input);
+    if (from == to) return (insertion_format(input, from, to).effects & effects) == effects;
+    return range_has_effect(input.style.formats, from, to, effects);
+  }
+
+  static TextFormat change_effect(TextFormat format, int effects, bool enabled) {
+    if (enabled) format.effects |= effects;
+    else format.effects &= ~effects;
+    return format;
+  }
+
+  bool toggle_text_effect(TextInput input, int effects) {
+    effects &= Bold | Italic | Underline | Strike;
+    if (input == null || !effects) return false;
+    sync_text(input);
+    if (has_mark(input)) return false;
+    long from = first_byte(input), to = last_byte(input);
+    bool enabled = !text_effect_active(input, effects);
+    if (from == to) {
+      return set_text_format(input, from, to,
+        change_effect(insertion_format(input, from, to), effects, enabled));
+    }
+    TextFormatRange[] formats = null;
+    copy_formats(&formats, input.style.formats, 0, from, 0);
+    long at = from;
+    TextFormat gap = change_effect(TextFormat{}, effects, enabled);
+    TextFormatRange[] current = input.style.formats;
+    for (long i = first_format(current, from); i < current.len; i++) {
+      TextFormatRange range = current[i];
+      if (range.start >= to) break;
+      if (range.start > at) {
+        add_format(&formats, at, range.start, gap);
+        at = range.start;
+      }
+      long end = range.end < to ? range.end : to;
+      add_format(&formats, at, end, change_effect(range.format, effects, enabled));
+      at = end;
+    }
+    add_format(&formats, at, to, gap);
+    copy_formats(&formats, input.style.formats, to, input.value.len, 0);
+    TextChange change = begin_text_change(input, from, "", "");
+    input.rich = true;
+    input.style.formats = formats;
+    input.style.typing_set = false;
+    record_text_change(input, change);
+    return true;
+  }
+}

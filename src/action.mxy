@@ -1,0 +1,107 @@
+namespace ui {
+  enum ActionValue {
+    Empty, Text(string value), Integer(long value), Number(double value), Flag(bool value),
+    Array(ActionValue[] values), Object(map[string, ActionValue] values),
+  }
+  enum ActionPhase { Capture, Bubble }
+
+  struct Action {
+    string name;
+    map[string, ActionValue] values;
+  }
+
+  struct ActionListener {
+    string name;
+    ActionPhase phase;
+    fn(Window, Action) -> bool handle;
+  }
+
+  Action action(string name) { return Action{ .name = name }; }
+
+  Element on_action(Element element, string name, ActionPhase phase, fn(Window, Action) -> bool handle) {
+    if (element != null && name != null && !name.is_empty() && handle != null) {
+      element.actions.push(ActionListener{ .name = name, .phase = phase, .handle = handle });
+    }
+    return element;
+  }
+
+  static bool action_path(Element? element, string id, Element[] *path) {
+    if (element == null || element.anchor_hidden) return false;
+    (*path).push(element);
+    if (element.id == id && !element.disabled) return true;
+    for item in element.children {
+      if (action_path(item, id, path)) return true;
+    }
+    (*path).pop();
+    return false;
+  }
+
+  static Element[] focused_path(Window window) {
+    Element[] path = [];
+    if (window.root == null) return path;
+    if (window.focused != null && action_path(window.root, window.focused, &path)) return path;
+    path.push(window.root);
+    return path;
+  }
+
+  static bool listens(Element[] path, string name) {
+    for element in path {
+      if (element.disabled) continue;
+      for listener in element.actions {
+        if (listener.name == name) return true;
+      }
+    }
+    return false;
+  }
+
+  bool action_available(Window? window, string name) {
+    if (window == null || window.closed || name == null) return false;
+    return listens(focused_path(window), name);
+  }
+
+  static bool handle_action(Element element, Window window, Action command, ActionPhase phase) {
+    if (element.disabled) return false;
+    for listener in element.actions {
+      if (listener.name == command.name && listener.phase == phase && listener.handle(window, command)) {
+        invalidate(window);
+        return true;
+      }
+      if (window.closed) break;
+    }
+    return false;
+  }
+
+  static bool dispatch_path(Window window, Element[] path, Action command) {
+    if (command.name == null || command.name.is_empty()) return false;
+    for element in path {
+      if (handle_action(element, window, command, ActionPhase::Capture)) return true;
+      if (window.closed) return false;
+    }
+    for (int i = path.len - 1; i >= 0; i--) {
+      if (handle_action(path[i], window, command, ActionPhase::Bubble)) return true;
+      if (window.closed) return false;
+    }
+    return false;
+  }
+
+  bool dispatch_action(Window? window, Action command) {
+    if (window == null || window.closed) return false;
+    return dispatch_path(window, focused_path(window), command);
+  }
+
+  bool dispatch_action_to(Window? window, string id, Action command) {
+    if (window == null || window.closed || id == null) return false;
+    Element[] path = [];
+    return action_path(window.root, id, &path) && dispatch_path(window, path, command);
+  }
+
+  bool focus_within(Window? window, string id) {
+    if (window == null || !window.active || window.focused == null || id == null) return false;
+    Element[] path = [];
+    if (!action_path(window.root, window.focused, &path)) return false;
+    for element in path {
+      if (element.id == id && !element.disabled) return true;
+    }
+    return false;
+  }
+}

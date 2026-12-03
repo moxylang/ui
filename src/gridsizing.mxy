@@ -1,0 +1,65 @@
+#include "gridintrinsic.mxy"
+#include "gridspan.mxy"
+
+namespace ui {
+  static bool grid_size_tracks(NativeLayoutConfig *config, NativeLayoutItem *nodes, size_t count,
+    LayoutMeasure *context, GridShape shape, GridTrackLayout *output, float *row_maxima,
+    GridTrackLinks *column_fit, GridTrackLinks *row_fit, Size *size) {
+    int columns = output->columns.count * 2 + 1, rows = output->rows.count * 2 + 1;
+    GridSizedTrack *column_tracks = (GridSizedTrack *)calloc(columns, sizeof(GridSizedTrack));
+    GridSizedTrack *row_tracks = (GridSizedTrack *)calloc(rows, sizeof(GridSizedTrack));
+    defer free(column_tracks);
+    defer free(row_tracks);
+    if (!column_tracks || !row_tracks) return false;
+    GridSizingAxis x = GridSizingAxis{ .tracks = column_tracks, .length = columns,
+      .shape = shape.columns, .available = flex_constraint(config->width), .align = (AlignLines)config->justify };
+    GridSizingAxis y = GridSizingAxis{ .tracks = row_tracks, .length = rows,
+      .shape = shape.rows, .available = flex_constraint(config->height), .align = (AlignLines)config->align_lines };
+    grid_prepare_axis(&x, config->grid.columns, config->grid.auto_columns, config->grid.uniform_columns,
+      config->gap_x, column_fit);
+    grid_prepare_axis(&y, config->grid.rows, config->grid.auto_rows, 0, config->gap_y, row_fit);
+    Size definite = Size{x.available >= 0 ? x.available : NAN, y.available >= 0 ? y.available : NAN};
+    GridSizingCache *items = (GridSizingCache *)calloc(count, sizeof(GridSizingCache));
+    int *groups = (int *)calloc(output->rows.count, sizeof(int));
+    int batch_count = (columns > rows ? columns : rows) / 2 + 2;
+    int *batches = (int *)malloc((size_t)batch_count * sizeof(int));
+    defer free(items);
+    defer free(groups);
+    defer free(batches);
+    if (!batches || (count > 0 && !items) || (output->rows.count > 0 && !groups)) return false;
+    for i in 0..count {
+      if (grid_size_baseline_item(&y, &nodes[i], config->align))
+        groups[grid_track_span(&y, nodes[i].row).start / 2]++;
+    }
+    GridSizingJob job = GridSizingJob{nodes, count, config, context, output->baselines, row_maxima, groups, items, batches};
+    grid_clear_contributions(&job, true);
+    grid_clear_contributions(&job, false);
+    float width = block_or(definite.w, grid_size_axis(&job, &x, &y, definite, true, false));
+    // Row measurement uses the now-resolved column sizes.
+    grid_clear_estimates(&job);
+    Size basis = Size{width, definite.h};
+    float height = block_or(definite.h, grid_size_axis(&job, &y, &x, basis, false, true));
+    basis.h = height;
+
+    bool percent_x = isnan(definite.w) && x.has_percent;
+    bool percent_y = isnan(definite.h) && y.has_percent;
+    bool changed_x = !percent_x && grid_contributions_changed(&job, &x, &y, basis, true);
+    // A percentage pass replaces the estimates made before the containing size resolved.
+    if (percent_x || percent_y) grid_clear_estimates(&job);
+    if (percent_x) grid_clear_contributions(&job, true);
+    if (percent_y) grid_clear_contributions(&job, false);
+    bool changed_y = false;
+    float column_sum = width, row_sum = height;
+    if (percent_x || changed_x) {
+      column_sum = grid_size_axis(&job, &x, &y, basis, true, true);
+      changed_y = !percent_y && grid_contributions_changed(&job, &y, &x, basis, false);
+    }
+    if (percent_y || changed_y) row_sum = grid_size_axis(&job, &y, &x, basis, false, true);
+    if (changed_x && !x.has_percent && isnan(definite.w)) width = column_sum;
+    if (changed_y && !y.has_percent && isnan(definite.h)) height = row_sum;
+    *size = Size{width, height};
+    grid_align_tracks(&x, &output->columns, width);
+    grid_align_tracks(&y, &output->rows, height);
+    return true;
+  }
+}

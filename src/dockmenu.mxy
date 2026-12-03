@@ -1,0 +1,146 @@
+namespace ui {
+  MenuItem[] app_dock_menu(App? app) { return app != null ? app.dock_menu : []; }
+
+  bool native_dock_menus() {
+#ifdef __APPLE__
+    return native_app_menus();
+#elif defined(_WIN32)
+    return !headless_running() && mxp_taskbar_supported() != 0;
+#else
+    return false;
+#endif
+  }
+
+  bool set_taskbar_app_id(App? app, string id) {
+#ifdef _WIN32
+    return app != null && app == running && !app.stopping && !headless_running() && !app.windows.len &&
+      !id.is_empty() && mxp_taskbar_app_id(id) != 0;
+#else
+    // an optional can't be cast to void, so compare it to mark it used
+    (void)(app == null);
+    (void)id;
+    return false;
+#endif
+  }
+
+  static void collect_dock_actions(MenuItem[] items, Action[] *commands) {
+    for item in items {
+      if (item.kind == MenuKind::Submenu) collect_dock_actions(item.items, commands);
+      if (item.kind == MenuKind::CommandItem) (*commands).push(item.command);
+    }
+  }
+
+  static bool dispatch_dock_action(Window? window, Action command) {
+    if (window == null || !action_available(window, command.name)) return false;
+    App? app = window.app;
+    begin_entities(app);
+    defer finish_entities(app);
+    return dispatch_action(window, command);
+  }
+
+  bool perform_dock_menu_action(Window? window, int index) {
+    if (window == null || window.closed || index <= 0) return false;
+    App? app = window.app;
+    if (app == null || app.stopping || index > app.dock_actions.len) return false;
+    Action command = app.dock_actions[index - 1];
+    if (window.root != null) return dispatch_dock_action(window, command);
+    window.pending_dock_actions.push(command);
+    invalidate(window);
+    return true;
+  }
+
+  static void deliver_dock_actions(Window window) {
+    if (window.root == null || !window.pending_dock_actions.len) return;
+    Action[] commands = window.pending_dock_actions;
+    window.pending_dock_actions = null;
+    for command in commands {
+      if (window.closed) break;
+      dispatch_action(window, command);
+    }
+  }
+
+  int dock_task_argument(string[] args) {
+    int command = 0;
+    for i, argument in args {
+      if (i == 0 || argument != "--moxy-dock-task") continue;
+      if (command || i + 1 >= args.len) return -1;
+      string code = args[i + 1];
+      for j in 0..code.len {
+        int digit = code[j] - '0';
+        if (digit < 0 || digit > 9 || command > (2147483647 - digit) / 10) return -1;
+        command = command * 10 + digit;
+      }
+      if (!command) return -1;
+    }
+    return command;
+  }
+
+#ifdef __APPLE__
+  static int system_dock_action(int token, int item, uint64_t revision, int activate) {
+    App? app = running;
+    if (app == null || app.stopping || revision != app.dock_revision ||
+        item <= 0 || item > app.dock_actions.len) return 0;
+    Window? window = find_window(token);
+    if (window == null) {
+      for candidate in app.windows {
+        if (!candidate.closed && candidate.root != null) { window = candidate; break; }
+      }
+    }
+    Action command = app.dock_actions[item - 1];
+    if (!activate) return action_available(window, command.name) ? 1 : 0;
+    return dispatch_dock_action(window, command) ? 1 : 0;
+  }
+#endif
+
+#ifdef _WIN32
+  static bool append_taskbar_items(void *build, MenuItem[] items, Action[] *commands) {
+    for item in items {
+      match item.kind {
+        MenuKind::Submenu => {
+          if (!append_taskbar_items(build, item.items, commands)) return false;
+        },
+        MenuKind::Separator => { if (!mxp_taskbar_add(build, null, 0)) return false; },
+        MenuKind::CommandItem => {
+          (*commands).push(item.command);
+          if (!mxp_taskbar_add(build, item.title, (int)(*commands).len)) return false;
+        },
+      }
+    }
+    return true;
+  }
+#endif
+
+  bool set_dock_menu(App? app, MenuItem[] menu) {
+    if (app == null || app.stopping || !valid_menu(menu, 0)) return false;
+    Action[] commands;
+    bool native = app == running && native_dock_menus();
+#ifdef __APPLE__
+    void *build = null;
+    if (native) {
+      build = mxp_dock_menu_begin();
+      if (build == null) return false;
+      if (!append_native_menu(build, 0, menu, &commands)) {
+        mxp_dock_menu_end(build, 0, null, 0);
+        return false;
+      }
+    }
+#elif defined(_WIN32)
+    if (native) {
+      void *build = mxp_dock_menu_begin();
+      if (build == null) return false;
+      bool valid = append_taskbar_items(build, menu, &commands);
+      if (!mxp_taskbar_end(build, valid) || !valid) return false;
+    }
+#endif
+    if (!native) collect_dock_actions(menu, &commands);
+    app.dock_menu = menu;
+    app.dock_actions = commands;
+#ifdef __APPLE__
+    if (build != null) {
+      app.dock_revision++;
+      mxp_dock_menu_end(build, app.dock_revision, system_dock_action, 1);
+    }
+#endif
+    return true;
+  }
+}

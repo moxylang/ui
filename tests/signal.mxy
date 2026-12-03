@@ -1,0 +1,20 @@
+#include "ui.mxy"
+using ui;
+
+ref struct Count { int changes; }
+
+void main() {
+  Signal source = signal();
+  Count counter = Count{};
+  Subscription first = observe(source, () => { counter.changes += 2; })!;
+  Subscription second = observe(source, () => { counter.changes++; })!;
+  emit(source);
+  assert(counter.changes == 3);
+  unobserve(first);
+  emit(source);
+  assert(counter.changes == 4);
+  assert(source.listeners.len == 1);
+  unobserve(second);
+  emit(source);
+  assert(counter.changes == 4 && source.listeners.len == 0);
+}

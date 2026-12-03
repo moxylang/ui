@@ -1,0 +1,169 @@
+#include "ui.mxy"
+using ui;
+
+static Element sized(string id, float width, float height) {
+  Element element = div();
+  element.id = id;
+  element.style.width = px(width);
+  element.style.height = px(height);
+  return element;
+}
+
+static Point point(float x, float y) {
+  return Point{ .x = x, .y = y };
+}
+
+static void expect_point(Point at, float x, float y) {
+  assert(fabsf(at.x - x) < 0.01f && fabsf(at.y - y) < 0.01f);
+}
+
+static void pointer(Window window, EventKind kind, Point at) {
+  assert(test_dispatch(window, Event{ .kind = kind, .at = at, .key = 1 }));
+}
+
+static void grid_axes() {
+  ScrollHandle handle = scroll_handle();
+  Window window = test_window(125, 85, (Window window) => {
+    GridTrack[] columns = [track(grid_px(80)), track(grid_px(80)), track(grid_px(80))];
+    GridTrack[] rows = [track(grid_px(50)), track(grid_px(50)), track(grid_px(50))];
+    Element pane = grid_tracks(columns, rows);
+    pane.id = "matrix";
+    pane.style.gap = 5;
+    for i in 0..9 {
+      Element cell = sized("cell.\(i)", 80, 50);
+      cell.focusable = true;
+      child(pane, cell);
+    }
+    return track_scroll(window, scroll_overflow(pane, ScrollAxes::Both), handle);
+  })!;
+  expect_point(scroll_max_offset(handle), 125, 75);
+  expect_point(scroll_offset(handle), 0, 0);
+
+  Event wheel = Event{ .kind = EventKind::Scroll, .at = point(20, 20), .delta = point(-9, -11) };
+  assert(input_pointer(window, 5, wheel) && input_pointer(window, 5, wheel));
+  invalidate(window);
+  test_refresh(window);
+  expect_point(scroll_offset(handle), -18, -22);
+  scroll_set_offset(handle, point(-5, -6));
+  test_refresh(window);
+  expect_point(scroll_offset(handle), -5, -6);
+
+  scroll_to_item(handle, 4);
+  test_refresh(window);
+  expect_point(scroll_offset(handle), -40, -20);
+  Bounds middle = by_id(window.root, "cell.4")!.bounds;
+  assert(middle.x + middle.w == 125 && middle.y + middle.h == 85);
+  scroll_to_item_start(handle, 4);
+  test_refresh(window);
+  expect_point(scroll_offset(handle), -85, -55);
+  scroll_to_end(handle);
+  test_refresh(window);
+  expect_point(scroll_offset(handle), -125, -75);
+
+  scroll_set_offset(handle, point(-10, -15));
+  test_refresh(window);
+  Scrollbar horizontal = scrollbar(window.root, true);
+  Scrollbar vertical = scrollbar(window.root, false);
+  assert(horizontal.track.x + horizontal.track.w == vertical.track.x);
+  assert(vertical.track.y + vertical.track.h == horizontal.track.y);
+  Point corner = point(124, 84);
+  assert(scrollbar_target(hit_path(window.root, corner), corner).element == null);
+  Point h_thumb = point(horizontal.thumb.x + horizontal.thumb.w / 2, horizontal.thumb.y + 4);
+  pointer(window, EventKind::Down, h_thumb);
+  assert(window.scrollbar_drag.horizontal && window.scrollbar_hover_horizontal);
+  pointer(window, EventKind::Move, point(130, 40));
+  pointer(window, EventKind::Up, point(130, 40));
+  expect_point(scroll_offset(handle), -125, -15);
+
+  Point v_thumb = point(vertical.thumb.x + 4, vertical.thumb.y + vertical.thumb.h / 2);
+  pointer(window, EventKind::Down, v_thumb);
+  assert(!window.scrollbar_drag.horizontal && !window.scrollbar_hover_horizontal);
+  pointer(window, EventKind::Move, point(70, 95));
+  pointer(window, EventKind::Up, point(70, 95));
+  expect_point(scroll_offset(handle), -125, -75);
+
+  scroll_set_offset(handle, Point{});
+  test_refresh(window);
+  focus(window, "cell.8");
+  test_refresh(window);
+  assert(window.focused == "cell.8");
+  expect_point(scroll_offset(handle), -125, -75);
+}
+
+static void vertical_row() {
+  ScrollHandle handle = scroll_handle();
+  Window window = test_window(100, 70, (Window window) => {
+    Element pane = row();
+    pane.id = "row";
+    Element content = sized("content", 180, 130);
+    content.style.min_width = 180;
+    child(pane, content);
+    return track_scroll(window, scroll_overflow(pane, ScrollAxes::Vertical), handle);
+  })!;
+  expect_point(scroll_max_offset(handle), 0, 60);
+  scroll_set_offset(handle, point(-80, -10));
+  test_refresh(window);
+  expect_point(scroll_offset(handle), 0, -10);
+  assert(scrollbar(window.root, true).thumb.w == 0);
+  assert(test_dispatch(window, Event{ .kind = EventKind::Scroll, .at = point(25, 25), .delta = point(-8, 0) }));
+  expect_point(scroll_offset(handle), 0, -18);
+}
+
+static void horizontal_overlay() {
+  Window window = test_window(100, 70, (Window window) => {
+    (void)window;
+    Element pane = stack();
+    pane.id = "overlay";
+    pane.style.align = Align::Start;
+    child(pane, sized("content", 180, 130));
+    return scroll_overflow(pane, ScrollAxes::Horizontal);
+  })!;
+  expect_point(window.root.scroll_limits, 80, 0);
+  assert(test_dispatch(window, Event{ .kind = EventKind::Scroll, .at = point(25, 25), .delta = point(0, -19) }));
+  expect_point(window.root.scroll_position, 19, 0);
+  Bounds content = by_id(window.root, "content")!.bounds;
+  assert(content.x == -19 && content.y == 0);
+}
+
+static void nested_block_axes() {
+  ScrollHandle handle = scroll_handle();
+  Window window = test_window(200, 160, (Window window) => {
+    Element inner = block();
+    inner.id = "nested";
+    inner.style.width = px(130);
+    inner.style.height = px(70);
+    child(inner, sized("content", 190, 110));
+    return child(block(), track_scroll(window, scroll_overflow(inner, ScrollAxes::Both), handle));
+  })!;
+  expect_point(scroll_max_offset(handle), 60, 40);
+  scroll_to_end(handle);
+  test_refresh(window);
+  expect_point(scroll_offset(handle), -60, -40);
+  Bounds content = by_id(window.root, "content")!.bounds;
+  assert(content.x == -60 && content.y == -40 && content.w == 190 && content.h == 110);
+}
+
+static void reverse_main_axis() {
+  ScrollHandle handle = scroll_handle();
+  Window window = test_window(100, 70, (Window window) => {
+    Element pane = row();
+    pane.id = "reverse";
+    pane.style.reverse = true;
+    children(pane, [sized("start", 80, 100), sized("end", 70, 110)]);
+    return track_scroll(window, scroll_overflow(pane, ScrollAxes::Both), handle);
+  })!;
+  expect_point(scroll_max_offset(handle), 50, 40);
+  scroll_to_end(handle);
+  test_refresh(window);
+  expect_point(scroll_offset(handle), 50, -40);
+  Bounds end = by_id(window.root, "end")!.bounds;
+  assert(end.x == 0 && end.y + end.h == 70);
+}
+
+void main() {
+  grid_axes();
+  vertical_row();
+  horizontal_overlay();
+  nested_block_axes();
+  reverse_main_axis();
+}

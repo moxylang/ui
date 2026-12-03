@@ -1,0 +1,138 @@
+namespace ui {
+  enum WindowAppearance {
+    AppearanceLight, AppearanceVibrantLight, AppearanceDark, AppearanceVibrantDark,
+  };
+  enum AppearanceMode { FollowSystem, PreferLight, PreferDark };
+  enum WindowBackground { OpaqueBackground, TransparentBackground, BlurredBackground };
+  enum WindowColorSpace { SRGB, DisplayP3 }
+
+  bool supports_window_color_space(App? app, WindowColorSpace color_space) {
+    return app != null && app == running && !app.stopping &&
+      mxp_window_color_space_supported((int)color_space) != 0;
+  }
+
+  WindowColorSpace window_color_space(Window? window) {
+    return window != null && !window.closed ? window.color_space : WindowColorSpace::SRGB;
+  }
+
+  static bool valid_window_background(WindowBackground background) {
+    return background == OpaqueBackground || background == TransparentBackground ||
+      background == BlurredBackground;
+  }
+
+  WindowBackground window_background(Window? window) {
+    return window != null && !window.closed ? window.background : OpaqueBackground;
+  }
+
+  bool supports_transparent_windows(App? app) {
+    return app != null && app == running && !app.stopping &&
+      (app.headless != null || mxp_transparent_windows_supported() != 0);
+  }
+
+  bool supports_blurred_windows(App? app) {
+    return app != null && app == running && !app.stopping &&
+      (app.headless != null || mxp_blurred_windows_supported() != 0);
+  }
+
+  bool supports_window_background(Window? window, WindowBackground background) {
+    return window != null && !window.closed && valid_window_background(background) &&
+      (window.token == 0 || mxp_window_background_supported(window.token, (int)background) != 0);
+  }
+
+  bool set_window_background(Window window, WindowBackground background) {
+    if (!supports_window_background(window, background)) return false;
+    if (window.background == background) return true;
+    if (window.token != 0 && !mxp_set_window_background(window.token, (int)background)) return false;
+    window.background = background;
+    invalidate(window);
+    return true;
+  }
+
+  WindowAppearance app_appearance(App? app) { return app != null ? app.appearance : AppearanceLight; }
+
+  WindowAppearance window_appearance(Window? window) {
+    return app_appearance(window != null && !window.closed ? window.app : null);
+  }
+
+  bool dark_appearance(WindowAppearance appearance) {
+    return appearance == AppearanceDark || appearance == AppearanceVibrantDark;
+  }
+
+  AppearanceMode appearance_mode(App? app) { return app != null ? app.appearance_mode : FollowSystem; }
+
+  Signal? appearance_changes(App? app) {
+    if (app == null || app.stopping) return null;
+    if (app.appearance_signal == null) app.appearance_signal = signal();
+    return app.appearance_signal;
+  }
+
+  Signal? window_appearance_changes(Window? window) {
+    return window != null && !window.closed ? appearance_changes(window.app) : null;
+  }
+
+  static WindowAppearance native_appearance() {
+    int value = mxp_appearance();
+    if (value < (int)AppearanceLight || value > (int)AppearanceVibrantDark) return AppearanceLight;
+    return (WindowAppearance)value;
+  }
+
+  static WindowAppearance effective_appearance(App app) {
+    if (app.appearance_mode == PreferLight) return AppearanceLight;
+    if (app.appearance_mode == PreferDark) return AppearanceDark;
+    return app.platform_appearance;
+  }
+
+  static void invalidate_appearance(App app) {
+    for window in app.windows { invalidate(window); }
+  }
+
+  static void refresh_appearance(App app) {
+    if (app.headless == null) app.platform_appearance = native_appearance();
+    WindowAppearance value = effective_appearance(app);
+    if (app.appearance == value) return;
+    app.appearance = value;
+    invalidate_appearance(app);
+  }
+
+  static void schedule_appearance_refresh() {
+    App? app = running;
+    if (app == null || app.stopping || app.appearance_task != 0) return;
+    app.appearance_task = after(0, () => {
+      app.appearance_task = 0;
+      refresh_appearance(app);
+      if (app.reported_appearance == app.appearance) return;
+      app.reported_appearance = app.appearance;
+      emit(app.appearance_signal);
+    });
+  }
+
+  static void start_appearance(App app) {
+    app.platform_appearance = native_appearance();
+    app.appearance = app.platform_appearance;
+    app.reported_appearance = app.appearance;
+    mxp_watch_appearance(schedule_appearance_refresh);
+  }
+
+  void set_appearance(App? app, AppearanceMode mode) {
+    if (app == null || app != running || app.stopping || app.quit_requested ||
+        mode < FollowSystem || mode > PreferDark || mode == app.appearance_mode) return;
+    WindowAppearance before = app.appearance;
+    app.appearance_mode = mode;
+    if (app.headless == null) {
+      int native = mode == FollowSystem ? -1 : (int)effective_appearance(app);
+      mxp_set_appearance(native);
+    }
+    refresh_appearance(app);
+    if (before == app.appearance) invalidate_appearance(app);
+    schedule_appearance_refresh();
+  }
+
+  bool test_set_system_appearance(App? app, WindowAppearance appearance) {
+    if (app == null || app != running || app.headless == null || app.stopping || app.quit_requested ||
+        appearance < AppearanceLight || appearance > AppearanceVibrantDark) return false;
+    app.platform_appearance = appearance;
+    refresh_appearance(app);
+    schedule_appearance_refresh();
+    return true;
+  }
+}

@@ -1,0 +1,129 @@
+namespace ui {
+  struct BlockAxis {
+    float space;
+    float inset_start;
+    float inset_end;
+    float margin_start;
+    float margin_end;
+    float static_start;
+    float static_end;
+    int static_align;
+    int align;
+  }
+
+  struct BlockInterval { float start; float end; }
+
+  static bool block_end_aligned(int align) {
+    return align == (int)AlignSelf::End || align == (int)AlignSelf::PhysicalEnd;
+  }
+
+  static float block_aligned_offset(float room, int align) {
+    if (align == (int)AlignSelf::Center) return room * 0.5f;
+    return block_end_aligned(align) ? room : 0;
+  }
+
+  static BlockInterval block_inset_area(BlockAxis axis) {
+    float start = 0, end = axis.space;
+    if (isnan(axis.inset_start) && isnan(axis.inset_end)) {
+      if (axis.static_align == (int)AlignSelf::Center) {
+        float center = (axis.static_start + axis.static_end) * 0.5f;
+        float distance_end = axis.space - center;
+        if (fabsf(center) <= fabsf(distance_end)) end = center * 2;
+        else start = axis.space - distance_end * 2;
+      } else if (block_end_aligned(axis.static_align)) end = axis.static_end;
+      else start = axis.static_start;
+    } else {
+      start = block_or(axis.inset_start, 0);
+      end = axis.space - block_or(axis.inset_end, 0);
+      if (isnan(axis.inset_start)) start = fminf(start, end);
+    }
+    return BlockInterval{start, fmaxf(start, end)};
+  }
+
+  static float block_stretch_space(BlockAxis axis, BlockInterval area) {
+    return fmaxf(0, area.end - area.start - block_or(axis.margin_start, 0) - block_or(axis.margin_end, 0));
+  }
+
+  static bool block_absolute_stretches(BlockAxis axis) {
+    return !isnan(axis.inset_start) && !isnan(axis.inset_end) &&
+      (axis.align == (int)AlignSelf::Inherit || axis.align == (int)AlignSelf::Stretch);
+  }
+
+  static float block_absolute_offset(BlockAxis axis, BlockInterval area, float size, bool x, bool scrolls) {
+    float start = block_or(axis.margin_start, 0), end = block_or(axis.margin_end, 0);
+    bool auto_start = isnan(axis.inset_start), auto_end = isnan(axis.inset_end);
+    if (auto_start && auto_end)
+      return axis.static_start + start +
+        block_aligned_offset(axis.static_end - axis.static_start - size - start - end, axis.static_align);
+    if (auto_end) return area.start + start;
+    if (auto_start) return area.end - size - end;
+    float room = area.end - area.start - size;
+    if (isnan(axis.margin_start)) {
+      if (!isnan(axis.margin_end)) start = room - end;
+      else start = x ? fmaxf(0, room) * 0.5f : room * 0.5f;
+      return area.start + start;
+    }
+    if (isnan(axis.margin_end)) return area.start + start;
+    float free = room - start - end;
+    float offset = area.start + block_aligned_offset(free, axis.align);
+    if (free < 0 && axis.align != (int)AlignSelf::Inherit) {
+      float low = fminf(0, area.start);
+      float high = scrolls ? INFINITY : fmaxf(axis.space, area.end);
+      offset = fmaxf(low, fminf(offset, high - size - start - end));
+    }
+    return offset + start;
+  }
+
+  static BlockInput absolute_sizing(NativeLayoutItem *node, Size area, BlockAxis x, BlockAxis y,
+    BlockInterval area_x, BlockInterval area_y, BlockSizing *style) {
+    Size stretch = Size{block_stretch_space(x, area_x), block_stretch_space(y, area_y)};
+    *style = block_sizing(node, area, true);
+    Size padding = block_padding(node);
+    style->minimum = Size{fmaxf(padding.w, style->minimum.w), fmaxf(padding.h, style->minimum.h)};
+    Size known = block_clamp_size(style->preferred, *style);
+    bool stretch_x = isnan(known.w) && block_absolute_stretches(x);
+    bool stretch_y = isnan(known.h) && block_absolute_stretches(y);
+    float ratio = style->ratio;
+    if (stretch_x && stretch_y && x.align == (int)AlignSelf::Stretch && y.align == (int)AlignSelf::Stretch)
+      ratio = 0;
+    if (stretch_x) {
+      known.w = stretch.w;
+      known = block_clamp_size(block_transfer(known, ratio), *style);
+    }
+    if (stretch_y && isnan(known.h)) {
+      known.h = stretch.h;
+      known = block_clamp_size(block_transfer(known, ratio), *style);
+    }
+
+    Size available = block_clamp_size(stretch, *style);
+    return BlockInput{known, area, available, BlockPass::Measure, false, true, false};
+  }
+
+  static void block_place_absolute(BlockLayout *tree, int index, NativeLayoutItem *parent, Size outer, Size area) {
+    BlockNode *child = &tree->nodes[index];
+    NativeLayoutItem *node = child->style;
+    float static_x = flex_nonnegative(parent->padding.left);
+    float static_right = outer.w - flex_nonnegative(parent->padding.right);
+    int inline_align = node->justify ? node->justify : parent->block_align;
+    BlockAxis x = BlockAxis{area.w, block_edge(node->inset.left, area.w), block_edge(node->inset.right, area.w),
+      block_margin(node->margin.left, area.w), block_margin(node->margin.right, area.w),
+      static_x, static_right, inline_align, node->justify};
+    BlockAxis y = BlockAxis{area.h, block_edge(node->inset.top, area.h), block_edge(node->inset.bottom, area.h),
+      block_margin(node->margin.top, area.w), block_margin(node->margin.bottom, area.w),
+      child->static_y, child->static_y, node->align, node->align};
+    BlockInterval area_x = block_inset_area(x), area_y = block_inset_area(y);
+    BlockSizing style;
+    BlockInput input = absolute_sizing(node, area, x, y, area_x, area_y, &style);
+    Size known = input.known;
+    if (isnan(known.w) || isnan(known.h)) {
+      Size measured = block_layout(tree, index, input).size;
+      known = block_clamp_size(Size{block_or(known.w, measured.w), block_or(known.h, measured.h)}, style);
+    }
+    input.known = known;
+    input.pass = BlockPass::Layout;
+    BlockResult result = block_layout(tree, index, input);
+    float left = block_absolute_offset(x, area_x, known.w, true, block_scrolls(parent));
+    float top = block_absolute_offset(y, area_y, known.h, false, block_scrolls(parent));
+    block_write(child, bounds(left, top, known.w, known.h), result.overflow);
+  }
+}

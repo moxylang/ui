@@ -1,0 +1,146 @@
+namespace ui {
+  enum PromptLevel { Info, Warning, Critical }
+  enum PromptButtonKind { Primary, Secondary, Cancel, Destructive }
+
+  struct PromptButton {
+    string title;
+    PromptButtonKind kind;
+  }
+
+  struct PromptOptions {
+    string title;
+    string detail;
+    PromptLevel level;
+    PromptButton[] buttons;
+  }
+
+  ref struct WindowPrompt {
+    PromptOptions options;
+    ControlTheme theme;
+    string restore_focus;
+    int cancel_button;
+    fn(Window, int) complete;
+  }
+
+  static string prompt_button_id(int index) { return "@prompt.button.\(index)"; }
+
+  static void release_prompt_pointer(Window window) {
+    stop_tooltip(window);
+    window.pressed = null;
+    window.scrollbar_drag = ScrollbarDrag{};
+    hover_scrollbar(window, ScrollbarHit{});
+    clear_drag(window);
+    update_hover(window, null, Point{0});
+  }
+
+  bool prompt(Window? window, PromptOptions options, ControlTheme theme, fn(Window, int) complete) {
+    if (window == null || window.closed || window.prompt != null || !options.title.len ||
+        !options.buttons.len || complete == null) return false;
+    int primary = -1, cancel = -1, safe = -1;
+    for index, item in options.buttons {
+      if (!item.title.len) return false;
+      if (item.kind == PromptButtonKind::Primary && primary < 0) primary = index;
+      if (item.kind == PromptButtonKind::Cancel && cancel < 0) cancel = index;
+      if (item.kind != PromptButtonKind::Destructive && safe < 0) safe = index;
+    }
+    int first = primary >= 0 ? primary : (cancel >= 0 ? cancel : (safe >= 0 ? safe : 0));
+    window.prompt = WindowPrompt{ .options = options, .theme = theme, .restore_focus = window.focused,
+      .cancel_button = cancel, .complete = complete };
+    window.scrolls.remove("@prompt.panel");
+    window.scroll_positions.remove("@prompt.panel");
+    clear_keys(window, true);
+    release_prompt_pointer(window);
+    if (window.closed) return false;
+    window.requested_focus = prompt_button_id(first);
+    window.focus_pending = true;
+    sync_focus(window, null);
+    invalidate(window);
+    return true;
+  }
+
+  static bool finish_prompt(Window? window, WindowPrompt active, int button) {
+    if (window == null || window.closed || active == null || active != window.prompt ||
+        button < 0 || button >= active.options.buttons.len) return false;
+    window.prompt = null;
+    release_prompt_pointer(window);
+    if (window.closed) return true;
+    string restore = active.restore_focus;
+    window.requested_focus = by_id(window.scene_root, restore) != null ? restore : null;
+    window.focus_pending = true;
+    sync_focus(window, window.scene_root);
+    invalidate(window);
+    if (!window.closed) active.complete(window, button);
+    return true;
+  }
+
+  bool cancel_prompt(Window? window) {
+    WindowPrompt? active = window != null ? window.prompt : null;
+    return active != null && finish_prompt(window, active, active.cancel_button);
+  }
+
+  static Element render_prompt(Window window, WindowPrompt active) {
+    PromptOptions options = active.options;
+    ControlTheme theme = active.theme;
+    float margin = min(18, min(window.viewport.w, window.viewport.h) / 8);
+    float width = min(420, max(1, window.viewport.w - 2 * margin));
+    float padding = min(22, width / 10);
+
+    Element overlay = div();
+    overlay.id = "@prompt.backdrop";
+    overlay.retain_focus = true;
+    overlay.style.align = Align::Center;
+    overlay.style.justify = Justify::Center;
+    overlay.style.paint.fill = rgba(0x17243d, 110);
+
+    Element panel = div();
+    panel.id = "@prompt.panel";
+    panel.access = Accessibility{ .role = Role::ModalDialog, .label = options.title,
+      .value = options.detail };
+    panel.retain_focus = true;
+    panel.style.width = px(width);
+    panel.style.max_height = max(1, window.viewport.h - 2 * margin);
+    panel.style.padding = inset(padding, padding);
+    panel.style.overflow = Overflow::Scroll;
+    panel.style.gap = 10;
+    panel.style.paint = Paint{ .fill = theme.fill, .stroke = theme.stroke, .border = 1,
+      .radius = 12, .shadow = rgba(0x17243d, 76), .shadow_y = 8, .blur = 24 };
+    if (options.level != PromptLevel::Info) {
+      Element rule = div();
+      rule.style.width = px(28);
+      rule.style.height = px(3);
+      rule.style.paint.fill = options.level == PromptLevel::Critical ? rgb(0xab293a) : rgb(0xa36b17);
+      child(panel, rule);
+    }
+    Element title = wrapped_label(options.title, 20, Font::Semibold, theme.text);
+    title.access.role = Role::None;
+    child(panel, title);
+    if (options.detail.len) {
+      Element detail = wrapped_label(options.detail, 14, Font::Regular, theme.quiet);
+      detail.access.role = Role::None;
+      child(panel, detail);
+    }
+
+    Element buttons = row();
+    buttons.style.gap = 8;
+    buttons.style.margin.top = px(6);
+    buttons.style.justify = Justify::End;
+    buttons.style.wrap = FlexWrap::Wrap;
+    // the buttons live in the window's scene, so their actions hold the window weakly
+    Observer owner = Observer{ .window = window };
+    for index, item in options.buttons {
+      ControlTheme button_theme = theme;
+      if (item.kind == PromptButtonKind::Primary) button_theme.text = theme.accent;
+      if (item.kind == PromptButtonKind::Destructive) button_theme.text = rgb(0xab293a);
+      Element choice = button(window, prompt_button_id(index), item.title, button_theme,
+        () => {
+          Window? live = owner.window;
+          if (live != null) finish_prompt(live, active, index);
+        });
+      choice.style.max_width = max(1, width - 2 * padding);
+      choice.wrap_text = true;
+      child(buttons, choice);
+    }
+    child(panel, buttons);
+    return child(overlay, panel);
+  }
+}

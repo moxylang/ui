@@ -1,0 +1,286 @@
+#include <math.h>
+
+namespace ui {
+  struct Animation {
+    double duration;
+    bool repeat;
+    fn(float) -> float easing;
+    int steps;
+    float max_fps;
+    bool synced;
+  }
+
+  struct AnimationTiming {
+    double duration;
+    bool repeat;
+  }
+
+  ref struct AnimationChain {
+    AnimationTiming[] stages;
+    int index;
+    double start;
+    double handoff_time;
+    bool handoff;
+  }
+
+  struct AnimationClock {
+    double start;
+    double epoch;
+    double duration;
+    bool repeat;
+    bool layout;
+    SpringRun? spring;
+    AnimationChain? chain;
+  }
+
+  ref struct ElementAnimation {
+    string id;
+    Animation spec;
+    Animation[] sequence;
+    SpringAnimation spring;
+    bool uses_spring;
+    AnimationClock clock;
+    fn(Element, int, float) update;
+    fn(Canvas, int, float) draw;
+  }
+
+  struct AnimationWake {
+    bool frame;
+    double due;
+  }
+
+  struct AnimationPass {
+    double time;
+    double epoch;
+    bool reduced;
+    map[string, AnimationClock] previous;
+    map[string, AnimationClock] clocks;
+    AnimationWake layout;
+  }
+
+  float ease_in_out(float value) {
+    return value * value * (3 - 2 * value);
+  }
+
+  Result<Animation> sampled_spring_easing(SpringConfig config, float epsilon) {
+    double duration = spring_settle_time(config, SpringState{}, 1, epsilon);
+    if (!isfinite(duration)) return Err("The spring has no finite settling time.");
+    return Ok(Animation{ .duration = duration, .easing = (float progress) => {
+      if (progress <= 0) return 0.0f;
+      if (progress >= 1) return 1.0f;
+      SpringState state = spring_step(config, SpringState{}, 1, progress * duration);
+      return (float)state.position;
+    } });
+  }
+
+  static Element bind_animation(Element element, ElementAnimation binding) {
+    if (element != null && binding.id != null && !binding.id.is_empty() &&
+        (binding.update != null || binding.draw != null)) element.animation = binding;
+    return element;
+  }
+
+  Element with_animation(Element element, string id, Animation spec, fn(Element, float) update) {
+    if (update == null) return element;
+    return bind_animation(element, ElementAnimation{ .id = id, .spec = spec,
+      .update = (Element item, int index, float value) => { (void)index; update(item, value); },
+    });
+  }
+
+  Element animated_canvas(string id, Animation spec, fn(Canvas, float) draw) {
+    Element element = div();
+    if (draw == null) return element;
+    return bind_animation(element, ElementAnimation{ .id = id, .spec = spec,
+      .draw = (Canvas frame, int index, float value) => { (void)index; draw(frame, value); },
+    });
+  }
+
+  Element with_animations(Element element, string id, Animation[] sequence,
+    fn(Element, int, float) update) {
+    if (!sequence.len) return element;
+    return bind_animation(element, ElementAnimation{ .id = id, .sequence = sequence,
+      .update = update,
+    });
+  }
+
+  Element animated_sequence_canvas(string id, Animation[] sequence,
+    fn(Canvas, int, float) draw) {
+    Element element = div();
+    if (!sequence.len) return element;
+    return bind_animation(element, ElementAnimation{
+      .id = id, .sequence = sequence, .draw = draw,
+    });
+  }
+
+  Element with_spring(Element element, string id, SpringAnimation spec, fn(Element, float) update) {
+    if (update == null) return element;
+    return bind_animation(element, ElementAnimation{
+      .id = id, .spring = spec, .uses_spring = true,
+      .update = (Element item, int index, float value) => { (void)index; update(item, value); },
+    });
+  }
+
+  Element spring_canvas(string id, SpringAnimation spec, fn(Canvas, float) draw) {
+    Element element = div();
+    if (draw == null) return element;
+    return bind_animation(element, ElementAnimation{
+      .id = id, .spring = spec, .uses_spring = true,
+      .draw = (Canvas frame, int index, float value) => { (void)index; draw(frame, value); },
+    });
+  }
+
+  Element with_phase_spring(Element element, string id, SpringAnimation spec,
+    fn(Element, AnimationPhase) update) {
+    if (update == null) return element;
+    return with_spring(element, id, spec, (Element item, float value) => {
+      update(item, AnimationPhase{ .value = value });
+    });
+  }
+
+  Element phase_spring_canvas(string id, SpringAnimation spec, fn(Canvas, AnimationPhase) draw) {
+    if (draw == null) return div();
+    return spring_canvas(id, spec, (Canvas frame, float value) => {
+      draw(frame, AnimationPhase{ .value = value });
+    });
+  }
+
+  struct AnimationSample {
+    int index;
+    float value;
+    AnimationWake wake;
+  }
+
+  static void merge_animation_wake(AnimationWake *wake, AnimationWake request) {
+    wake->frame |= request.frame;
+    if (request.due > 0 && (wake->due == 0 || request.due < wake->due)) wake->due = request.due;
+  }
+
+  static double animation_duration(Animation spec) {
+    return isfinite(spec.duration) && spec.duration > 0 ? spec.duration : 0;
+  }
+
+  static float animation_easing(Animation spec, float progress) {
+    float eased = spec.easing != null ? spec.easing(progress) : progress;
+    return isfinite(eased) ? eased : progress;
+  }
+
+  static AnimationSample sample_animation(ElementAnimation binding, double time, bool reduced) {
+    AnimationClock clock = binding.clock;
+    SpringRun? spring = clock.spring;
+    if (spring != null) {
+      advance_spring(spring, time);
+      float value = (float)spring.state.position;
+      return AnimationSample{ .value = isfinite(value) ? value : spring.target,
+        .wake = AnimationWake{ .frame = spring.moving },
+      };
+    }
+    AnimationChain? chain = clock.chain;
+    Animation spec = binding.spec;
+    if (reduced) {
+      int last = binding.sequence.len ? (int)binding.sequence.len - 1 : 0;
+      if (chain != null) spec = binding.sequence[last];
+      return AnimationSample{ .index = last, .value = animation_easing(spec, spec.repeat ? 0 : 1) };
+    }
+    double start = clock.start;
+    double duration = clock.duration;
+    int index = 0;
+    if (chain != null) {
+      if (chain.handoff && time > chain.handoff_time) {
+        chain.index++;
+        chain.start = chain.handoff_time;
+        chain.handoff = false;
+      }
+      index = chain.index;
+      start = chain.start;
+      duration = chain.stages[index].duration;
+      spec = binding.sequence[index];
+    }
+    if (spec.repeat && spec.synced) start = clock.epoch;
+    double elapsed = time > start ? time - start : 0;
+    double phase = spec.repeat && duration > 0 ? fmod(elapsed, duration) : elapsed;
+    AnimationWake wake = {0};
+    bool running = duration > 0 && (spec.repeat || phase < duration);
+    float progress = spec.repeat
+      ? (duration > 0 ? (float)(phase / duration) : 0)
+      : (phase < duration ? (float)(phase / duration) : 1);
+    if (running) {
+      double due = 0;
+      if (spec.steps > 0) {
+        double step = fmin(spec.steps - 1, floor((phase / duration) * spec.steps));
+        progress = (float)(step / spec.steps);
+        due = time + (duration * ((step + 1) / spec.steps) - phase);
+      } else if (isfinite(spec.max_fps) && spec.max_fps > 0) {
+        due = time + 1.0 / spec.max_fps;
+      }
+      if (isfinite(due) && due > time) wake.due = due;
+      else wake.frame = true;
+    }
+    if (chain != null && !running && !spec.repeat && index + 1 < chain.stages.len) {
+      // publish the endpoint before the next stage samples a later frame
+      if (!chain.handoff) chain.handoff_time = time;
+      chain.handoff = true;
+      wake.frame = true;
+    }
+    return AnimationSample{ .index = index, .value = animation_easing(spec, progress),
+      .wake = wake,
+    };
+  }
+
+  static bool same_sequence(AnimationChain? chain, Animation[] sequence) {
+    if (chain == null) return !sequence.len;
+    if (chain.stages.len != sequence.len) return false;
+    for i, spec in sequence {
+      AnimationTiming timing = chain.stages[i];
+      if (timing.duration != animation_duration(spec) || timing.repeat != spec.repeat) return false;
+    }
+    return true;
+  }
+
+  static AnimationClock animation_clock(ElementAnimation binding, AnimationPass *pass) {
+    double duration = animation_duration(binding.spec);
+    AnimationClock mounted = AnimationClock{ .start = pass->time, .epoch = pass->epoch,
+      .duration = duration,
+      .repeat = binding.spec.repeat, .layout = binding.update != null };
+    AnimationClock clock = pass->previous.get_or(binding.id, mounted);
+    if (clock.duration != duration || clock.repeat != mounted.repeat ||
+        clock.layout != mounted.layout || (clock.spring != null) != binding.uses_spring ||
+        !same_sequence(clock.chain, binding.sequence)) {
+      clock = mounted;
+      if (binding.sequence.len) {
+        AnimationTiming[] stages = [];
+        for spec in binding.sequence {
+          stages.push(AnimationTiming{
+            .duration = animation_duration(spec), .repeat = spec.repeat,
+          });
+        }
+        clock.chain = AnimationChain{ .stages = stages, .start = pass->time };
+      }
+    }
+    if (binding.uses_spring)
+      clock.spring = mount_spring(clock.spring, binding.spring, pass->time, pass->reduced);
+    return clock;
+  }
+
+  static void mount_animations(Element? element, AnimationPass *pass) {
+    if (element == null) return;
+    ElementAnimation? animation = element.animation;
+    if (animation != null) {
+      AnimationClock clock = animation_clock(animation, pass);
+      animation.clock = clock;
+      pass->clocks[animation.id] = clock;
+      if (animation.update != null) {
+        AnimationSample sample = sample_animation(animation, pass->time, pass->reduced);
+        animation.update(element, sample.index, sample.value);
+        merge_animation_wake(&pass->layout, sample.wake);
+      }
+    }
+    for item in element.children { mount_animations(item, pass); }
+  }
+
+  static void draw_animation(ElementAnimation? animation, Canvas canvas, AnimationWake *wake) {
+    if (animation == null || animation.draw == null || canvas.clip.w <= 0 || canvas.clip.h <= 0)
+      return;
+    AnimationSample sample = sample_animation(animation, canvas.time, canvas.reduced_motion);
+    animation.draw(canvas, sample.index, sample.value);
+    merge_animation_wake(wake, sample.wake);
+  }
+}

@@ -1,0 +1,83 @@
+#include "ui.mxy"
+using ui;
+
+ref struct VisibilityProbe {
+  int frames;
+  int phase;
+  bool callback_ran;
+}
+
+static void live(bool wayland_mode) {
+  VisibilityProbe probe = VisibilityProbe{};
+  assert(run((App app) => {
+    Window window = open_window(app, WindowOptions{ .title = "Moxy Visibility Test",
+      .width = 240, .height = 160 }, (Window target) => {
+      (void)target;
+      return canvas((Canvas frame) => {
+        probe.frames++;
+        paint_quad(frame, frame.bounds, Paint{ .fill = rgb(0x39596d) });
+      });
+    })!;
+    assert(window != null);
+    animate(window, true);
+    observe(window_visibility_changes(window)!, () => {
+      bool visible = window_visibility(window) == WindowVisibility::WindowVisible;
+      if (probe.phase == 1 && !visible) {
+        probe.phase = 2;
+        int hidden_at = probe.frames;
+        assert(!window.frame_animation && window.animation_timer == 0);
+        on_next_frame(window, (Window next, double time) => {
+          (void)time;
+          assert(window_visibility(next) == WindowVisibility::WindowVisible);
+          assert(probe.phase == 3 || probe.phase == 4);
+          probe.callback_ran = true;
+        });
+        invalidate(window);
+        after(0.25, () => {
+          assert(probe.frames == hidden_at && !probe.callback_ran);
+          probe.phase = 3;
+          printf("restore\n");
+          fflush(null);
+          if (wayland_mode) assert(set_window_mode(window, WindowMode::Windowed));
+        });
+      } else if (probe.phase == 3 && visible) {
+        probe.phase = 4;
+        int restored_at = probe.frames;
+        after(0.25, () => {
+          assert(window.frame_animation && probe.callback_ran && probe.frames > restored_at);
+          probe.phase = 5;
+          close_window(window);
+        });
+      }
+    });
+    on_next_frame(window, (Window target, double time) => {
+      (void)time;
+      after(0.05, () => {
+        assert(window_visibility(target) == WindowVisibility::WindowVisible && probe.frames > 0);
+        probe.phase = 1;
+        printf("hide\n");
+        fflush(null);
+        if (wayland_mode) assert(set_window_mode(target, WindowMode::Maximized));
+      });
+    });
+    after(10, () => {
+      eprintln("Visibility probe timed out at phase \(probe.phase)");
+      quit();
+    });
+  }) == 0);
+  assert(probe.phase == 5);
+}
+
+int main(string[] args) {
+  assert(window_visibility(null) == WindowVisibility::WindowHidden && window_visibility_changes(null) == null);
+  Window window = test_window(100, 100, (Window target) => {
+    (void)target;
+    return div();
+  })!;
+  assert(window_visibility(window) == WindowVisibility::WindowVisible);
+  assert(window_visibility_changes(window) == window_visibility_changes(window));
+  close_window(window);
+  assert(window_visibility(window) == WindowVisibility::WindowHidden && window_visibility_changes(window) == null);
+  if (args.len > 1 && args[1] == "--live") live(args.len > 2 && args[2] == "wayland");
+  return 0;
+}

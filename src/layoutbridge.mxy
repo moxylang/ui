@@ -1,0 +1,301 @@
+#include <stdlib.h>
+
+namespace ui {
+  struct NativeGridTracks {
+    GridTrack *data;
+    uint32_t count;
+    int repeat;
+  }
+
+  struct NativeGridConfig {
+    NativeGridTracks columns;
+    NativeGridTracks rows;
+    NativeGridTracks auto_columns;
+    NativeGridTracks auto_rows;
+    int uniform_columns;
+    int flow;
+    int justify_items;
+  }
+
+  struct NativeLayoutConfig {
+    NativeGridConfig grid;
+    Length gap_x;
+    Length gap_y;
+    Insets padding;
+    float width;
+    float height;
+    int axis;
+    int reverse;
+    int wrap;
+    int align;
+    int justify;
+    int align_lines;
+    int scroll_x;
+    int scroll_y;
+    int reverse_x;
+    int reverse_y;
+    int overflow;
+    int want_baseline;
+  }
+
+  struct NativeLayoutItem {
+    Length width;
+    Length height;
+    Size min;
+    Size max;
+    GridPlacement column;
+    GridPlacement row;
+    Edges inset;
+    Edges margin;
+    Insets padding;
+    Length basis;
+    float grow;
+    float shrink;
+    float ratio;
+    float baseline;
+    int justify;
+    int align;
+    int overflow;
+    int absolute;
+    int parent;
+    int block;
+    int block_align;
+    int block_align_lines;
+    Bounds rect;
+    Point scroll;
+  }
+
+  struct NativeLayoutResult {
+    Size size;
+    Point scroll;
+    float baseline;
+    int has_baseline;
+  }
+
+  struct Baseline {
+    float y;
+    bool present;
+  }
+
+  struct LayoutChild {
+    Element element;
+    int parent;
+    bool block;
+  }
+
+  struct LayoutSlot {
+    LayoutChild child;
+    Bounds rect;
+    Point scroll;
+  }
+
+  struct LayoutPlan {
+    Size size;
+    Point scroll;
+    Baseline baseline;
+    LayoutSlot[] slots;
+  }
+
+  struct LayoutMeasure {
+    LayoutChild[] items;
+  }
+
+  static LayoutPlan layout_plan(Element e, Element[] items, float width, float height, bool place_items,
+    bool want_baseline);
+
+  static float min_layout_width(Element e) {
+    if (e.min_layout_width >= 0) return e.min_layout_width;
+    Style s = layout_style(e);
+    if (s.width.unit == Unit::Pixels || !e.width_reflow) {
+      e.min_layout_width = e.intrinsic.w;
+      return e.min_layout_width;
+    }
+    float content = 0;
+    Element[] items = layout_children(e);
+    if (s.axis == Axis::Overlay) {
+      for item in items { content = max(content, min_layout_width(item)); }
+    } else {
+      float h = s.height.unit == Unit::Pixels ? e.intrinsic.h : -1;
+      content = intrinsic_layout(e, items, -2, h).w;
+    }
+    float text = e.wrap_text ? mxp_text_min_width(e.text, e.text_size, (int)e.font)
+      : e.spans.len > 0 ? rich_size(e.spans).w : text_width(e.text, e.text_size, e.font);
+    e.min_layout_width = limit(max(text, content) + s.padding.left + s.padding.right,
+      s.min_width, s.max_width);
+    return e.min_layout_width;
+  }
+
+  static void measure_layout_item(void *raw, uint32_t index, float width, float height,
+    float available_width, float available_height, Size *out) {
+    (void)available_height;
+    LayoutMeasure *context = (LayoutMeasure *)raw;
+    LayoutChild child = context->items[index];
+    if (child.block) {
+      *out = Size{};
+      return;
+    }
+    Element e = child.element;
+    Style s = layout_style(e);
+    if (width < 0) {
+      if (available_width == -2) width = min_layout_width(e);
+      else if (e.width_reflow && available_width >= 0) width = min(e.intrinsic.w, available_width);
+      else width = e.intrinsic.w;
+      width = limit(width, s.min_width, s.max_width);
+    }
+    out->w = width;
+    out->h = height >= 0 ? height : fit_height(e, width);
+  }
+}
+
+#include "flex.mxy"
+#include "block.mxy"
+#include "gridplacement.mxy"
+#include "gridgeometry.mxy"
+
+namespace ui {
+  static void collect_layout_children(LayoutChild[] *flat, Element[] items, int parent, bool blocks) {
+    for item in items {
+      if (item.anchor != null) continue;
+      bool block = blocks && item.style.axis == Axis::Block && !item.wrap_text &&
+        item.text == null && item.spans.len == 0;
+      int index = (*flat).len;
+      (*flat).push(LayoutChild{ .element = item, .parent = parent, .block = block });
+      if (block) collect_layout_children(flat, item.children, index, true);
+    }
+  }
+
+  static LayoutPlan layout_plan(Element e, Element[] items, float width, float height, bool place_items,
+    bool want_baseline) {
+    Style s = e.style;
+    bool grid = s.axis == Axis::Grid;
+    bool block = s.axis == Axis::Block;
+    if (items.len == 0 && (!grid || s.grid == null)) return LayoutPlan{};
+    NativeLayoutConfig config = NativeLayoutConfig{
+      .width = width, .height = height, .axis = (int)s.axis, .reverse = s.reverse, .wrap = (int)s.wrap,
+      .align = (int)s.align + 1, .justify = (int)s.justify, .align_lines = (int)s.align_lines,
+      .gap_x = s.column_gap.unit == Unit::Auto ? px(s.gap) : s.column_gap,
+      .gap_y = s.row_gap.unit == Unit::Auto ? px(s.gap) : s.row_gap,
+      .scroll_x = scroll_axis_enabled(e, true), .scroll_y = scroll_axis_enabled(e, false),
+      .reverse_x = scroll_sign(e, true) < 0, .reverse_y = scroll_sign(e, false) < 0,
+      .overflow = (int)s.overflow,
+      .padding = s.padding, .want_baseline = want_baseline,
+    };
+    if (grid) configure_grid(s, &config);
+    defer free(config.grid.columns.data);
+    defer free(config.grid.rows.data);
+    defer free(config.grid.auto_columns.data);
+    defer free(config.grid.auto_rows.data);
+    LayoutChild[] entries = [];
+    collect_layout_children(&entries, items, -1, block);
+    NativeLayoutItem *nodes = (NativeLayoutItem *)calloc(entries.len, sizeof(NativeLayoutItem));
+    if (entries.len > 0 && nodes == null) return LayoutPlan{};
+    defer free(nodes);
+    bool keep_scroll_size = !grid && !block && s.wrap == FlexWrap::NoWrap &&
+      scroll_axis_enabled(e, s.axis == Axis::Row);
+    for i, entry in entries {
+      Element item = entry.element;
+      Style cs = layout_style(item);
+      GridPlacement column = cs.grid_column;
+      if (grid && cs.span > 0 && column.start == 0 && column.end == 0 && column.span == 0) {
+        column.span = s.grid == null && cs.span > config.grid.uniform_columns ? config.grid.uniform_columns : cs.span;
+      }
+      nodes[i] = NativeLayoutItem{
+        .column = column, .row = cs.grid_row, .width = cs.width, .height = cs.height,
+        .inset = cs.edges, .absolute = block ? cs.position == Position::Absolute : grid && grid_absolute(item),
+        .parent = entry.parent, .block = entry.block, .margin = cs.margin, .padding = cs.padding,
+        .block_align = (int)cs.align + 1, .block_align_lines = (int)cs.align_lines,
+        .min = Size{
+          .w = grid && s.grid != null && cs.min_width <= 0 ? -1 : cs.min_width,
+          .h = grid && s.grid != null && cs.min_height <= 0 ? -1 : cs.min_height,
+        },
+        .max = Size{ .w = cs.max_width, .h = cs.max_height },
+        .basis = cs.basis, .grow = cs.grow, .shrink = keep_scroll_size ? 0 : cs.shrink,
+        .ratio = cs.aspect_ratio, .baseline = item.text_baseline,
+        .align = grid ? (int)cs.grid_align_self : (int)cs.align_self,
+        .justify = block ? (int)cs.align_self : (int)cs.grid_justify_self, .overflow = (int)cs.overflow,
+      };
+    }
+    LayoutMeasure context = LayoutMeasure{ .items = entries };
+    NativeLayoutResult result = NativeLayoutResult{};
+    bool computed = grid ? compute_grid(&config, nodes, entries.len, &context, &result)
+      : block ? compute_block(&config, nodes, entries.len, &context, &result)
+      : compute_flex(&config, nodes, entries.len, &context, &result);
+    if (!computed) return LayoutPlan{};
+    LayoutPlan plan = LayoutPlan{ .size = result.size, .scroll = result.scroll,
+      .baseline = Baseline{ .y = result.baseline, .present = result.has_baseline != 0 } };
+    if (place_items) {
+      for i, entry in entries {
+        plan.slots.push(LayoutSlot{ .child = entry, .rect = nodes[i].rect, .scroll = nodes[i].scroll });
+      }
+    }
+    return plan;
+  }
+
+  static Size intrinsic_layout(Element e, Element[] items, float width, float height) {
+    Insets pad = e.style.padding;
+    float x = pad.left + pad.right;
+    float y = pad.top + pad.bottom;
+    bool block = e.style.axis == Axis::Block;
+    if (!block && width >= 0) width = max(0, width - x);
+    if (!block && height >= 0) height = max(0, height - y);
+    Size size = layout_plan(e, items, width, height, false, false).size;
+    if (block) {
+      size.w = max(0, size.w - x);
+      size.h = max(0, size.h - y);
+    }
+    return size;
+  }
+
+  static void track_layout_items(Element e, Bounds area, LayoutSlot[] slots, int parent) {
+    if (e.scroll_handle == null) return;
+    bool block = e.style.axis == Axis::Block;
+    Bounds[] items = [];
+    for slot in slots {
+      Element child = slot.child.element;
+      if (slot.child.parent != parent || child.style.position == Position::Absolute) continue;
+      Bounds rect = slot.rect;
+      rect.x += block ? e.bounds.x : area.x;
+      rect.y += block ? e.bounds.y : area.y;
+      items.push(block ? rect : relative_bounds(child, rect, area));
+    }
+    commit_scroll_handle(e, area, items);
+  }
+
+  static void place_layout(Element e, Element[] items, Bounds area, Bounds clip, ScrollPositions scrolls) {
+    LayoutPlan plan = layout_plan(e, items, area.w, area.h, true, false);
+    set_scroll(e, plan.scroll, scrolls);
+    track_layout_items(e, area, plan.slots, -1);
+    Point translation = scroll_translation(e, e.scroll_position);
+    for entry in plan.slots {
+      Bounds slot = entry.rect;
+      slot.x += area.x + translation.x;
+      slot.y += area.y + translation.y;
+      Element item = entry.child.element;
+      if (e.style.axis == Axis::Grid && grid_absolute(item)) place(item, slot, clip, scrolls);
+      else place_relative(item, slot, area, clip, scrolls);
+    }
+  }
+
+  static void place_block(Element e, Element[] items, ScrollPositions scrolls) {
+    LayoutPlan plan = layout_plan(e, items, e.bounds.w, e.bounds.h, true, false);
+    set_scroll(e, plan.scroll, scrolls);
+    track_layout_items(e, inset_bounds(e.bounds, e.style.padding), plan.slots, -1);
+    for index, slot in plan.slots {
+      Element parent = slot.child.parent < 0 ? e : plan.slots[slot.child.parent].child.element;
+      Element item = slot.child.element;
+      Bounds rect = slot.rect;
+      Point translation = scroll_translation(parent, parent.scroll_position);
+      rect.x += parent.bounds.x + translation.x;
+      rect.y += parent.bounds.y + translation.y;
+      Bounds clip = child_clip(parent);
+      if (slot.child.block) {
+        place_frame(item, rect, clip);
+        set_scroll(item, slot.scroll, scrolls);
+        track_layout_items(item, inset_bounds(rect, item.style.padding), plan.slots, index);
+        queue_anchors(item);
+      } else {
+        place(item, rect, clip, scrolls);
+      }
+    }
+  }
+}

@@ -1,0 +1,55 @@
+namespace ui {
+  enum WindowVisibility { WindowHidden, WindowVisible }
+
+  WindowVisibility window_visibility(Window? window) {
+    if (window != null && window.visible) return WindowVisibility::WindowVisible;
+    return WindowVisibility::WindowHidden;
+  }
+
+  Signal? window_visibility_changes(Window? window) {
+    if (window == null || window.closed) return null;
+    if (window.visibility_signal == null) window.visibility_signal = signal();
+    return window.visibility_signal;
+  }
+
+  bool supports_window_minimize(Window? window) {
+    if (window == null || window.closed) return false;
+    if (window.token != 0) return mxp_window_minimize_supported(window.token) != 0;
+    App? app = headless_app(window);
+    return window.visible && app != null && !app.stopping;
+  }
+
+  bool minimize_window(Window? window) {
+    if (window == null || window.closed) return false;
+    if (window.token != 0) return mxp_minimize_window(window.token) != 0;
+    if (!supports_window_minimize(window)) return false;
+    hide_headless_window(window);
+    return true;
+  }
+
+  static void set_window_visibility(Window window, bool visible) {
+    bool was_visible = window.visible;
+    if (was_visible == visible) return;
+    window.visible = visible;
+    if (!visible) {
+      leave_cursor(window);
+      stop_tooltip(window);
+      cancel_animation_wake(window);
+      cancel_images(window);
+      window.image_epoch++;
+    }
+    sync_animation(window);
+    invalidate(window);
+    if (window.visibility_pending || window.visibility_signal == null) return;
+
+    // observers can open or close windows after native event dispatch returns
+    Observer target = Observer{ .window = window };
+    window.visibility_pending = true;
+    after(0, () => {
+      Window? live = target.window;
+      if (live == null || live.closed) return;
+      live.visibility_pending = false;
+      if (live.visible != was_visible) emit(live.visibility_signal);
+    });
+  }
+}

@@ -1,0 +1,87 @@
+#include "ui.mxy"
+using ui;
+
+#if defined(__linux__) || defined(_WIN32)
+struct GpuTextFrame {
+  void *renderer;
+  float scale;
+  bool lcd;
+}
+
+extern void *mxg_new(void);
+extern void mxg_free(void *gpu);
+extern const char *mxg_backend(void *gpu);
+extern void *mxg_offscreen(void *gpu, uint32_t width, uint32_t height);
+extern void mxg_target_free(void *target);
+extern void *mxg_acquire(void *gpu, void *target, uint32_t width, uint32_t height);
+extern void mxg_frame_free(void *frame);
+extern bool mxg_readback(void *gpu, void *target, uint8_t *output);
+extern void *mx_renderer_new(void *gpu, void *target);
+extern void mx_renderer_free(void *renderer);
+extern bool mx_renderer_lcd_supported(const void *renderer);
+extern void mx_begin_frame(void *renderer);
+extern bool mx_render(void *renderer, void *target, float width, float height, float alpha);
+
+static void check_text(void *gpu, void *target, void *renderer, int alpha, bool lcd) {
+  const int width = 240, height = 64;
+  void *drawable = mxg_acquire(gpu, target, width, height);
+  assert(drawable != null);
+  mx_begin_frame(renderer);
+  GpuTextFrame native = GpuTextFrame{ .renderer = renderer, .scale = 1 };
+  Bounds area = bounds(0, 0, width, height);
+  Canvas frame = Canvas{ .native = &native, .bounds = area, .clip = area, .opacity = 1 };
+  paint_quad(frame, bounds(0, 0, 220, height), Paint{ .fill = rgb(0xffffff) });
+  mxp_text_rendering(&native, (int)TextRenderingMode::GrayscaleTextRendering);
+  paint_text(frame, "HA", 12.25f, 12, 34, Font::Regular, rgb(0));
+  mxp_text_rendering(&native, (int)TextRenderingMode::SubpixelTextRendering);
+  paint_text(frame, "HA", 92.25f, 12, 34, Font::Regular, rgb(0));
+  paint_quad(frame, bounds(109, 27, 5, 5), Paint{ .fill = rgb(0x245981) });
+  assert(mx_render(renderer, drawable, width, height, alpha));
+  mxg_frame_free(drawable);
+
+  uint8_t pixels[240 * 64 * 4];
+  assert(mxg_readback(gpu, target, pixels));
+  int ink = 0, fringes = 0;
+  for y in 8..62 {
+    for x in 8..68 {
+      uint8_t *gray = pixels + (y * width + x) * 4;
+      assert(gray[0] == gray[1] && gray[1] == gray[2]);
+      if (gray[0] < 200) ink++;
+      if (x + 80 >= 109 && x + 80 < 114 && y >= 27 && y < 32) continue;
+      uint8_t *rgb = gray + 80 * 4;
+      if (abs(rgb[0] - rgb[1]) > 2 || abs(rgb[1] - rgb[2]) > 2 || abs(rgb[0] - rgb[2]) > 2)
+        fringes++;
+    }
+  }
+  assert(ink > 40 && (lcd ? fringes >= 10 : fringes == 0), "unexpected RGB coverage");
+  uint8_t *overlay = pixels + (29 * width + 111) * 4;
+  assert(overlay[0] == 36 && overlay[1] == 89 && overlay[2] == 129 && overlay[3] == 255);
+  assert(pixels[4 * 239 + 3] == 255 * alpha);
+}
+
+static void check_gpu_text() {
+  void *gpu = mxg_new();
+  assert(gpu != null);
+  void *target = mxg_offscreen(gpu, 240, 64);
+  assert(target != null);
+  void *renderer = mx_renderer_new(gpu, target);
+  assert(renderer != null);
+  bool lcd = mx_renderer_lcd_supported(renderer);
+  check_text(gpu, target, renderer, 1, lcd);
+  check_text(gpu, target, renderer, 0, false);
+  printf("%s GPU text passed (%s)\n", mxg_backend(gpu), lcd ? "LCD and grayscale" : "grayscale");
+  mx_renderer_free(renderer);
+  mxg_target_free(target);
+  mxg_free(gpu);
+}
+#else
+static void check_gpu_text() {
+  assert(!supports_subpixel_text(null));
+  assert(window_text_rendering_mode(null) == TextRenderingMode::GrayscaleTextRendering);
+}
+#endif
+
+int main() {
+  check_gpu_text();
+  return 0;
+}

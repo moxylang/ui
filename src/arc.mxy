@@ -1,0 +1,78 @@
+#include <float.h>
+#include <math.h>
+
+namespace ui {
+  static void append_path_arc(Path p, PathArc arc, Point to, double radius) {
+    continue_path(p);
+    Point from = p.last;
+    PathCurve curve = { .kind = PathCurveKind::Elliptical, .edge_start = p.edges.len,
+      .from = from, .to = to, .arc = arc };
+
+    // the chord error is bounded by radius * step² / 8
+    double steps = fabs(arc.angle) * sqrt(radius / 2);
+    int segments = steps >= 4096 ? 4096 : (int)ceil(steps);
+    for i in 1..segments {
+      double a = arc.angle * i / segments;
+      double half_sin = sin(a * 0.5);
+      double cos_minus_one = -2 * half_sin * half_sin, sin_step = sin(a);
+      double x = (double)from.x + arc.cosine_x * cos_minus_one + arc.sine_x * sin_step;
+      double y = (double)from.y + arc.cosine_y * cos_minus_one + arc.sine_y * sin_step;
+      if (fabs(x) <= FLT_MAX && fabs(y) <= FLT_MAX) {
+        line_to(p, Point{ .x = (float)x, .y = (float)y });
+      }
+    }
+    line_to(p, to);
+    curve.edge_end = p.edges.len;
+    p.curves.push(curve);
+  }
+
+  void arc_to(Path p, Point radii, float rotation_degrees, bool large_arc, bool sweep, Point at) {
+    if (!isfinite(at.x) || !isfinite(at.y)) return;
+    Point from = p.last;
+    if (!p.moved || !isfinite(from.x) || !isfinite(from.y)) {
+      move_to(p, at);
+      return;
+    }
+    double rx = fabs((double)radii.x), ry = fabs((double)radii.y);
+    if ((from.x == at.x && from.y == at.y) || rx == 0 || ry == 0 ||
+        !isfinite(rx) || !isfinite(ry) || !isfinite(rotation_degrees)) {
+      line_to(p, at);
+      return;
+    }
+
+    // SVG 2 Appendix B.2, expressed in the ellipse's unit circle.
+    double rotation = fmod((double)rotation_degrees, 360) * 0.017453292519943295;
+    double c = cos(rotation), s = sin(rotation);
+    double dx = ((double)from.x - at.x) * 0.5, dy = ((double)from.y - at.y) * 0.5;
+    double u = (c * dx + s * dy) / rx, v = (-s * dx + c * dy) / ry;
+    double chord = hypot(u, v);
+    if (chord > 1) {
+      rx *= chord;
+      ry *= chord;
+      u /= chord;
+      v /= chord;
+      chord = 1;
+    }
+    double lift = sqrt(1 - chord * chord);
+    if (large_arc == sweep) lift = -lift;
+    double start_x = u - v / chord * lift, start_y = v + u / chord * lift;
+
+    double angle = 2 * asin(chord);
+    if (large_arc) angle = 6.283185307179586 - angle;
+    if (!sweep) angle = -angle;
+    double ax = rx * c, ay = rx * s, bx = -ry * s, by = ry * c;
+    PathArc arc = {
+      .cosine_x = ax * start_x + bx * start_y, .cosine_y = ay * start_x + by * start_y,
+      .sine_x = -ax * start_y + bx * start_x, .sine_y = -ay * start_y + by * start_x,
+      .angle = angle,
+    };
+    append_path_arc(p, arc, at, rx > ry ? rx : ry);
+  }
+
+  void relative_arc_to(Path p, Point radii, float rotation_degrees, bool large_arc, bool sweep,
+    Point delta) {
+    Point from = p.moved ? p.last : Point{};
+    arc_to(p, radii, rotation_degrees, large_arc, sweep,
+      Point{ .x = from.x + delta.x, .y = from.y + delta.y });
+  }
+}

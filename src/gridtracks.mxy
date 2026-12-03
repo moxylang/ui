@@ -1,0 +1,78 @@
+namespace ui {
+  struct GridTrackEdges { float start; float end; }
+
+  struct GridAxisLayout {
+    GridTrackEdges *tracks;
+    int count;
+    float empty_position;
+  }
+
+  struct GridTrackLayout {
+    GridAxisLayout columns;
+    GridAxisLayout rows;
+    float *baselines;
+  }
+
+  struct GridTrackLinks {
+    int previous;
+    int next;
+    bool collapsed;
+  }
+
+  static bool grid_repeat_links(GridAxisShape shape, NativeLayoutItem *nodes, size_t count, bool columns,
+    GridTrackLinks *links) {
+    int tracks = shape.end - shape.start;
+    int *coverage = (int *)calloc((size_t)tracks + 1, sizeof(int));
+    if (!coverage) return false;
+    defer free(coverage);
+    for i in 0..count {
+      if (nodes[i].absolute) continue;
+      GridPlacement placement = columns ? nodes[i].column : nodes[i].row;
+      int start = grid_line_index(placement.start, shape.explicit_count) - shape.start;
+      int end = grid_line_index(placement.end, shape.explicit_count) - shape.start;
+      coverage[start]++;
+      coverage[end]--;
+    }
+    int active = 0, previous = -1;
+    for (int i = 0; i < tracks; i++) {
+      active += coverage[i];
+      int line = shape.start + i;
+      bool live = active > 0 || line < 0 || line >= shape.explicit_count;
+      if (live) previous = i;
+      links[i] = GridTrackLinks{previous < 0 ? i : previous, live ? i : -1, !live};
+    }
+    int next = tracks;
+    for (int i = tracks - 1; i >= 0; i--) {
+      if (links[i].next == i) next = i;
+      else links[i].next = next == tracks ? i : next;
+    }
+    return true;
+  }
+
+  static GridTrackEdges grid_area_edges(GridAxisLayout axis, GridAxisShape shape, GridPlacement placement) {
+    int start = grid_line_index(placement.start, shape.explicit_count) - shape.start;
+    int end = grid_line_index(placement.end, shape.explicit_count) - shape.start;
+    return GridTrackEdges{axis.tracks[start].start, axis.tracks[end - 1].end};
+  }
+
+  static GridTrackEdges grid_absolute_edges(GridAxisLayout axis, GridAxisShape shape, GridPlacement placement,
+    float viewport_end, GridTrackLinks *fit) {
+    bool has_start = placement.start != 0 || (placement.end != 0 && placement.span > 0);
+    bool has_end = placement.end != 0 || (placement.start != 0 && placement.span > 0);
+    bool definite;
+    GridRange lines = grid_resolve_span(placement, shape.explicit_count, &definite);
+    int start = lines.start - shape.start, end = lines.end - shape.start;
+    float left = 0, right = viewport_end;
+    if (has_start && start >= 0 && start <= axis.count) {
+      if (axis.count == 0) left = axis.empty_position;
+      else if (start == axis.count) left = axis.tracks[start - 1].end;
+      else left = axis.tracks[fit ? fit[start].next : start].start;
+    }
+    if (has_end && end >= 0 && end <= axis.count) {
+      if (axis.count == 0) right = axis.empty_position;
+      else if (end == 0) right = axis.tracks[0].start;
+      else right = axis.tracks[fit ? fit[end - 1].previous : end - 1].end;
+    }
+    return GridTrackEdges{left, fmaxf(left, right)};
+  }
+}

@@ -1,0 +1,483 @@
+namespace ui {
+  enum Modifier { Shift = 1, Control = 2, Alt = 4, Command = 8 };
+  enum NativeModifier { NativeCapsLock = 16, NativeFunction = 32 };
+  enum KeyCode {
+    KeyA = 0, KeyS = 1, KeyD = 2, KeyF = 3, KeyH = 4, KeyG = 5, KeyZ = 6, KeyX = 7,
+    KeyC = 8, KeyV = 9, KeyB = 11, KeyQ = 12, KeyW = 13, KeyE = 14, KeyR = 15,
+    KeyY = 16, KeyT = 17, Key1 = 18, Key2 = 19, Key3 = 20, Key4 = 21,
+    Key6 = 22, Key5 = 23, KeyEqual = 24, Key9 = 25, Key7 = 26, KeyMinus = 27,
+    Key8 = 28, Key0 = 29, KeyRightBracket = 30, KeyO = 31, KeyU = 32, KeyLeftBracket = 33,
+    KeyI = 34, KeyP = 35, KeyReturn = 36, KeyL = 37, KeyJ = 38, KeyQuote = 39,
+    KeyK = 40, KeySemicolon = 41, KeyBackslash = 42, KeyComma = 43, KeySlash = 44,
+    KeyN = 45, KeyM = 46, KeyPeriod = 47, KeyTab = 48, KeySpace = 49, KeyGrave = 50,
+    KeyBackspace = 51, KeyEscape = 53, KeyF5 = 96, KeyF6 = 97, KeyF7 = 98,
+    KeyF3 = 99, KeyF8 = 100, KeyF9 = 101, KeyF11 = 103, KeyF10 = 109, KeyF12 = 111,
+    KeyHome = 115, KeyPageUp = 116, KeyDelete = 117, KeyF4 = 118, KeyEnd = 119,
+    KeyF2 = 120, KeyPageDown = 121, KeyF1 = 122, KeyLeft = 123, KeyRight = 124,
+    KeyDown = 125, KeyUp = 126,
+  };
+
+  static int shortcut_key(int key, int modifiers) { return (key & 65535) | (modifiers << 16); }
+
+  void bind(Window? window, int key, int modifiers, fn() action) {
+    if (window == null || window.closed) return;
+    window.shortcuts[shortcut_key(key, modifiers)] = action;
+  }
+
+  static Element? by_id(Element? e, string id) {
+    if (e == null || e.anchor_hidden || id == null) return null;
+    if (e.id == id && !e.disabled) return e;
+    for item in e.children {
+      Element? found = by_id(item, id);
+      if (found != null) return found;
+    }
+    return null;
+  }
+
+  static bool notify(Element? e, Event event) {
+    if (e == null || e.disabled || e.on_event == null) return false;
+    event.bounds = e.bounds;
+    return e.on_event(event);
+  }
+
+  static bool reveal(Window window, Element? parent, Element target, Bounds *rect, bool *detached) {
+    if (parent == target) {
+      *rect = target.bounds;
+      return true;
+    }
+    if (parent == null) return false;
+    for item in parent.children {
+      if (!reveal(window, item, target, rect, detached)) continue;
+      if (*detached || item.anchor != null || (item.deferred && !item.deferred_clip)) {
+        *detached = true;
+        return true;
+      }
+      if (parent.id != null && scrollable(parent)) {
+        Bounds inside = inset_bounds(parent.bounds, parent.style.padding);
+        float x = rect->x - inside.x;
+        float y = rect->y - inside.y;
+        Point before = parent.scroll_position;
+        Point position = clamp_scroll(parent, Point{
+          .x = before.x + scroll_axis_reveal(x, x + rect->w - inside.w) * scroll_sign(parent, true),
+          .y = before.y + scroll_axis_reveal(y, y + rect->h - inside.h) * scroll_sign(parent, false),
+        });
+        scroll_to_position(window, parent, position);
+        Point translated = scroll_translation(parent, Point{ .x = position.x - before.x,
+          .y = position.y - before.y });
+        rect->x += translated.x;
+        rect->y += translated.y;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  static bool interactive(Element e) {
+    return e.id != null || e.on_event != null || e.on_click != null || e.focusable ||
+      e.on_drop != null || e.drag_item != null || e.drag_text != null || e.drag_file != null;
+  }
+
+  static Element[] hit_path(Element? e, Point at) {
+    Element[] result = [];
+    if (e == null || e.anchor_hidden || !contains(e.clip, at) || e.style.opacity <= 0) return result;
+    bool inside = contains(e.bounds, at);
+    if (!inside && e.style.overflow != Overflow::Visible) return result;
+    for (int i = e.children.len - 1; i >= 0; i--) {
+      if (e.children[i].deferred) continue;
+      result = hit_path(e.children[i], at);
+      if (result.len) {
+        result.push(e);
+        return result;
+      }
+    }
+    if (inside && (interactive(e) || scrollable(e) || e.pointer_listeners.len ||
+        e.cursor != Cursor::Inherit)) result.push(e);
+    return result;
+  }
+
+  static Element? target(Element[] path) {
+    for e in path {
+      if (interactive(e) && !e.disabled) return e;
+    }
+    return null;
+  }
+
+  static bool update_hover(Window window, Element? e, Point at) {
+    string id = e != null ? e.id : null;
+    if (window.hovered == id) return false;
+    Element? previous = by_id(window.root, window.hovered);
+    window.hovered = id;
+    notify(previous, Event{ .kind = EventKind::Leave, .at = at });
+    notify(e, Event{ .kind = EventKind::Enter, .at = at });
+    return true;
+  }
+
+  static bool default_key(Window window, Event event) {
+    if (window.prompt != null && event.key == KeyEscape && !event.modifiers) {
+      cancel_prompt(window);
+      return true;
+    }
+    if (event.key == KeyEscape && !event.modifiers && window.tooltip != null) {
+      stop_tooltip(window);
+      return true;
+    }
+    if (event.key == KeyEscape && window.scrollbar_drag.id != null) {
+      window.scrollbar_drag.id = null;
+      return true;
+    }
+    if (event.key == KeyEscape && window.dragging) {
+      clear_drag(window);
+      window.pressed = null;
+      return true;
+    }
+    if (event.key == KeyTab && !(event.modifiers & (Control | Command | Alt))) {
+      if (event.modifiers & Shift) focus_prev(window);
+      else focus_next(window);
+      return true;
+    }
+    Element? active = by_id(window.root, window.focused);
+    if (notify(active, event)) return true;
+    if (window.prompt == null) {
+      fn() action = window.shortcuts.get_or(shortcut_key(event.key, event.modifiers), null);
+      if (action != null) {
+        action();
+        hide_cursor_for_action(window);
+        return true;
+      }
+    }
+    if (active != null && active.on_click != null && !event.modifiers &&
+        (event.key == KeySpace || event.key == KeyReturn)) {
+      active.on_click();
+      return true;
+    }
+    return false;
+  }
+
+  static bool notify_focus_path(Window window, Event event) {
+    Element[] path = focused_path(window);
+    for i in 0..path.len {
+      if (notify(path[path.len - 1 - i], event) || window.closed) return true;
+    }
+    return false;
+  }
+
+  KeyboardModifiers window_modifiers(Window? window) {
+    if (window == null || window.closed) return KeyboardModifiers{};
+    return window.keyboard_modifiers;
+  }
+
+  static KeyboardModifiers native_modifiers(int flags) {
+    return KeyboardModifiers{ .held = flags & (Shift | Control | Alt | Command),
+      .caps_lock = (flags & NativeCapsLock) != 0, .function = (flags & NativeFunction) != 0 };
+  }
+
+  static bool update_modifiers(Window window, KeyboardModifiers state) {
+    KeyboardModifiers before = window.keyboard_modifiers;
+    if (window.closed || (before.held == state.held && before.caps_lock == state.caps_lock &&
+        before.function == state.function)) return false;
+    window.keyboard_modifiers = state;
+    notify_focus_path(window, Event{ .kind = EventKind::ModifiersChanged, .modifiers = state.held,
+      .caps_lock = state.caps_lock, .function = state.function });
+    invalidate(window);
+    return true;
+  }
+
+  static bool input_pointer(Window window, int kind, Event event) {
+    if (kind == 2) {
+      leave_cursor(window);
+      bool changed = hover_scrollbar(window, ScrollbarHit{});
+      if (stop_tooltip(window)) changed = true;
+      if (update_hover(window, null, event.at)) changed = true;
+      if (window.dragging) {
+        window.drop_hovered = null;
+        window.drag_at = event.at;
+        return true;
+      }
+      return changed;
+    }
+    if (kind == 3 || kind == 4) event.click_count = pointer_click_count(window, event);
+    track_cursor(window, event, kind == 1);
+    Element[] path = window_hit_path(window, event.at);
+    update_cursor(window, path);
+    ScrollbarHit bar = scrollbar_target(path, event.at);
+    bool tooltip_changed = tooltip_pointer_event(window, kind, event, path, bar.element != null);
+    if (window.scrollbar_drag.held && (kind == 1 || (kind == 4 && event.key == 1))) {
+      if (event.key == 1 && window.scrollbar_drag.id != null) move_scrollbar(window, event.at);
+      if (kind == 4 || event.key == 0) window.scrollbar_drag = ScrollbarDrag{};
+      hover_scrollbar(window, !window.scrollbar_drag.held ||
+        (bar.element != null && window.scrollbar_drag.id == bar.element!.id &&
+          window.scrollbar_drag.horizontal == bar.horizontal) ? bar : ScrollbarHit{});
+      return true;
+    }
+    bool redraw = hover_scrollbar(window, bar) || tooltip_changed;
+    bool primary = event.key == 1;
+    bool scrollbar_down = kind == 3 && primary && bar.element != null;
+    Element? capture = null;
+    string pressed = primary && (kind == 1 || kind == 4) ? window.pressed : null;
+    PointerResponse response = route_pointer(window, path, scrollbar_down ? bar.element : null,
+      pressed, event, &capture);
+    if (window.closed) return true;
+    event.default_prevented = response.prevent_default;
+    if (scrollbar_down && !response.prevent_default) {
+      window.pressed = null;
+      clear_drag(window);
+      update_hover(window, null, event.at);
+      if (!window.closed) start_scrollbar(window, bar, event.at);
+      return true;
+    }
+    Element? hit = kind == 1 && event.key == 0 && bar.element != null ? null : target(path);
+    if (update_hover(window, hit, event.at)) redraw = true;
+    if (window.closed) return true;
+    if (kind == 3 && primary) {
+      if (response.prevent_default) {
+        window.pressed = null;
+        clear_drag(window);
+      } else {
+        window.pressed = hit != null ? hit.id : null;
+        if ((hit == null || !hit.retain_focus) &&
+            (!(window.chrome_flags & ClientChrome) || contains(window.viewport, event.at))) {
+          focus(window, hit != null && hit.focusable ? hit.id : null);
+        }
+        if (window.closed) return true;
+        arm_drag(window, hit, event.at);
+      }
+      redraw = true;
+    }
+    if (primary && kind == 1 && !response.prevent_default && advance_drag(window, event.at)) return true;
+    if (primary && kind == 4) {
+      if (response.prevent_default) clear_drag(window);
+      else if (finish_drag(window, event.at)) return true;
+    }
+    bool handled = false;
+    if (!response.stop) {
+      Event captured = event;
+      captured.pointer_captured = capture != null;
+      handled = notify(capture, captured);
+      if (!handled && !window.closed) {
+        for e in path {
+          if (e == capture) continue;
+          handled = notify(e, event);
+          if (handled || window.closed) break;
+        }
+      }
+    }
+    if (window.closed) return true;
+    if (kind == 4 && primary) {
+      string was_pressed = window.pressed;
+      window.pressed = null;
+      if (!response.prevent_default && !handled && hit != null && was_pressed != null && was_pressed == hit.id &&
+          hit.on_click != null) hit.on_click();
+      return true;
+    }
+    if (kind == 5 && !handled && !response.prevent_default) {
+      for e in path {
+        if (!scrollable(e) || e.id == null) continue;
+        Point delta = event.delta;
+        ScrollAxes axes = scroll_axes(e);
+        if (axes != ScrollAxes::Both) {
+          if (scroll_horizontal(e) && delta.x == 0) delta.x = delta.y;
+          if (axes == ScrollAxes::Vertical && delta.y == 0) delta.y = delta.x;
+        }
+        Point current = requested_scroll(window, e);
+        if (scroll_to_position(window, e, Point{ .x = current.x - delta.x, .y = current.y - delta.y }))
+          return true;
+      }
+    }
+    return redraw || handled || response.stop || response.prevent_default;
+  }
+
+  enum AccessCommand {
+    AccessDecrement = -1, AccessPress, AccessIncrement, AccessFocus, AccessReplaceText,
+    AccessSetValue, AccessSelectText, AccessEditText,
+  };
+
+  static bool accessible_action(Window window, string id, int command, string value,
+    long start, long end) {
+    Element? e = by_id(window.root, id);
+    if (e == null) return false;
+    match command {
+      AccessPress => {
+        if (e.on_click == null) return false;
+        e.on_click();
+        return true;
+      },
+      AccessFocus => {
+        if (!e.focusable) return false;
+        focus(window, id);
+        return true;
+      },
+      AccessReplaceText => return notify(e, Event{ .kind = EventKind::ReplaceText, .text = value }),
+      AccessSetValue => return notify(e, Event{ .kind = EventKind::SetValue, .text = value }),
+      AccessSelectText => return notify(e, Event{ .kind = EventKind::SelectText, .start = start, .end = end }),
+      AccessEditText => return notify(e, Event{
+        .kind = EventKind::EditText, .text = value, .start = start, .end = end,
+      }),
+      AccessDecrement => return notify(e, Event{ .kind = EventKind::Key, .key = KeyLeft }),
+      AccessIncrement => return notify(e, Event{ .kind = EventKind::Key, .key = KeyRight }),
+      _ => return false,
+    }
+  }
+
+  static int access_window(int token, const char *key, int command, const char *value,
+    long start, long end) {
+    Window? window = find_window(token);
+    if (window == null || window.closed) return 0;
+    App? app = window.app;
+    begin_entities(app);
+    defer finish_entities(app);
+    bool handled = accessible_action(window, string(key), command, string(value), start, end);
+    if (handled) invalidate(window);
+    return handled ? 1 : 0;
+  }
+
+  static void deactivate_window(Window? window) {
+    if (window == null || !window.active) return;
+    window.active = false;
+    update_modifiers(window, KeyboardModifiers{ .caps_lock = window.keyboard_modifiers.caps_lock });
+    if (window.closed || window.active) return;
+    window.image_epoch++;
+    cancel_images(window);
+    clear_keys(window, true);
+    if (window.closed || window.active) return;
+    window.composing = false;
+    notify(by_id(window.root, window.focused), Event{ .kind = EventKind::Blur });
+    if (window.closed || window.active) return;
+    window.pressed = null;
+    window.clicks = ClickSequence{};
+    window.titlebar_clicks = ClickSequence{};
+    leave_cursor(window);
+    window.button_presses = null;
+    window.scrollbar_drag = ScrollbarDrag{};
+    hover_scrollbar(window, ScrollbarHit{});
+    stop_tooltip(window);
+    clear_drag(window);
+    update_hover(window, null, Point{0});
+    invalidate(window);
+  }
+
+  static void set_window_active(Window window, bool active) {
+    if (window.closed || window.active == active) return;
+    App? app = window.app;
+    if (app == null) return;
+    Window? previous = active_window(app);
+    if (active) {
+      app.active_window = window;
+      window.active = true;
+      schedule_activation(app);
+      invalidate(window);
+      deactivate_window(previous);
+    } else {
+      if (previous == window) {
+        app.active_window = null;
+        schedule_activation(app);
+      }
+      deactivate_window(window);
+    }
+  }
+
+  static int event_window(int token, int kind, float x, float y, float dx, float dy,
+    int key, int modifiers, const char *text) {
+    Window? window = find_window(token);
+    if (window == null || window.closed) return 0;
+    if (kind == 17) {
+      schedule_window_display(window);
+      schedule_window_bounds(window);
+      invalidate(window);
+      return 1;
+    }
+    if (kind == 18) return window_may_close(window) ? 1 : -1;
+    if (kind == 19) {
+      set_window_visibility(window, key != 0);
+      return 1;
+    }
+    App? app = window.app;
+    begin_entities(app);
+    defer finish_entities(app);
+    if (kind == 8) {
+      close_tracked_window(window);
+      return 1;
+    }
+    if (kind == 9 || kind == 10) {
+      set_window_active(window, kind == 10);
+      if (kind == 10 && window.active && modifiers >= 0)
+        update_modifiers(window, native_modifiers(modifiers));
+      return 1;
+    }
+    if (kind == 22) {
+      if (window.active) update_modifiers(window, native_modifiers(modifiers));
+      return 1;
+    }
+    if (kind >= 12 && kind <= 15) {
+      Point at = Point{ .x = x, .y = y };
+      if (kind == 12) {
+        if (stop_tooltip(window)) invalidate(window);
+        return update_drop(window, at, key);
+      }
+      if (kind == 13) {
+        update_drop(window, at, 0);
+        return 1;
+      }
+      bool accepted = dispatch_drop(window, Drop{
+        .kind = kind == 14 ? DropKind::File : DropKind::Text, .at = at, .value = string(text),
+      });
+      return accepted ? 1 : 0;
+    }
+    if (kind == 20) {
+      const NativeMarkEdit *edit = (const NativeMarkEdit *)text;
+      if (edit == null) return 0;
+      bool handled = input_mark(window, Event{ .kind = EventKind::Mark, .text = string(edit->text),
+        .start = edit->select_start, .end = edit->select_end, .has_text_range = true,
+        .has_mark_edit = true, .replace_start = edit->replace_start, .replace_end = edit->replace_end,
+        .mark_start = edit->mark_start, .mark_end = edit->mark_end });
+      if (handled) invalidate(window);
+      return handled ? 1 : 0;
+    }
+    Event event = Event{
+      .at = Point{ .x = x, .y = y }, .delta = Point{ .x = dx, .y = dy },
+      .key = key, .modifiers = modifiers, .text = string(text),
+    };
+    if (kind == 6) {
+      event.kind = EventKind::Key;
+      event.repeat = dx != 0;
+      event.delta = Point{0};
+      KeyResult result = input_key(window, event);
+      if (result == KeyHandled) invalidate(window);
+      return (int)result;
+    }
+    bool handled = false;
+    match kind {
+      7 => handled = input_text(window, event.text),
+      21 => {
+        event.kind = EventKind::KeyRelease;
+        handled = notify_focus_path(window, event);
+      },
+      11 => {
+        event.kind = EventKind::Mark;
+        event.has_text_range = key >= 0 && modifiers >= 0;
+        event.start = key;
+        event.end = modifiers;
+        handled = input_mark(window, event);
+      },
+      16 => {
+        handled = notify(by_id(window.root, window.focused),
+          Event{ .kind = EventKind::EditText, .start = key, .end = modifiers, .text = event.text });
+        if (handled) window.composing = false;
+      },
+      _ => {
+        match kind {
+          3 => event.kind = EventKind::Down,
+          4 => event.kind = EventKind::Up,
+          5 => event.kind = EventKind::Scroll,
+          _ => event.kind = EventKind::Move,
+        }
+        if (kind == 3 || kind == 4) {
+          event.click_count = (int)dx;
+          event.delta = Point{0};
+        }
+        handled = input_pointer(window, kind, event);
+      },
+    }
+    if (handled) invalidate(window);
+    return handled ? 1 : 0;
+  }
+}

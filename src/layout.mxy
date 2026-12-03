@@ -1,0 +1,320 @@
+namespace ui {
+  static Size wrapped_intrinsic(Element e);
+  static float wrapped_height(Element e, float width);
+
+  static bool parent_positioned(Element parent, Element item) {
+    Axis axis = parent.style.axis;
+    return item.style.position == Position::Absolute && axis != Axis::Block &&
+      !(axis == Axis::Grid && grid_absolute(item));
+  }
+
+  static bool out_of_flow(Element parent, Element item) {
+    return item.anchor != null || parent_positioned(parent, item);
+  }
+
+  static Element[] layout_children(Element parent) {
+    bool positioned = false;
+    for item in parent.children {
+      if (out_of_flow(parent, item)) {
+        positioned = true;
+        break;
+      }
+    }
+    if (!positioned) return parent.children;
+    Element[] items = [];
+    for item in parent.children {
+      if (!out_of_flow(parent, item)) items.push(item);
+    }
+    return items;
+  }
+
+  static float limit(float value, float lo, float hi) {
+    return hi > 0 ? clamp(value, lo, max(lo, hi)) : max(lo, value);
+  }
+
+  static float resolve(Length length, float available, float fallback) {
+    match length.unit {
+      Unit::Pixels => return length.value,
+      Unit::Percent => return available >= 0 ? available * length.value : fallback,
+      Unit::Auto => return fallback,
+      Unit::AutoMargin => return fallback,
+    }
+  }
+
+  static Style layout_style(Element e) {
+    Style s = e.style;
+    Size size = e.image_size;
+    if (size.w <= 0 || size.h <= 0) return s;
+    float ratio = size.w / size.h;
+    if (s.aspect_ratio <= 0) s.aspect_ratio = ratio;
+    if (s.width.unit == Unit::Auto) {
+      s.width = px(s.height.unit == Unit::Pixels ? s.height.value * ratio : size.w);
+    }
+    if (s.height.unit == Unit::Auto) {
+      s.height = px(s.width.unit == Unit::Pixels ? s.width.value / ratio : size.h);
+    }
+    return s;
+  }
+
+  static Size measure(Element e) {
+    if (e.list != null) e.children = null;
+    Style s = layout_style(e);
+    e.width_reflow = s.axis == Axis::Grid || s.axis == Axis::Block || e.wrap_text || s.aspect_ratio > 0 ||
+      (s.axis == Axis::Row && s.wrap != FlexWrap::NoWrap);
+    e.fitted_width = -1;
+    e.text_layout_width = -1;
+    e.min_layout_width = -1;
+    e.baseline_width = -1;
+    e.text_baseline = -1;
+    Size size = {0};
+    if (e.spans.len > 0) {
+      size = rich_metrics(e.spans, &e.text_baseline);
+    } else if (e.wrap_text) {
+      size = wrapped_intrinsic(e);
+    } else if (e.text != null && e.text_direction != TextDirection::Auto) {
+      size = directed_label_metrics(e, e.text, e.text_direction, &e.text_baseline);
+    } else if (e.text != null) {
+      size.w = text_width(e.text, e.text_size, e.font);
+      size.h = text_height(e.text, e.text_size, e.font);
+      e.text_baseline = mxp_text_baseline(e.text, e.text_size, (int)e.font);
+    }
+    if (e.text_baseline >= 0) e.text_baseline += s.padding.top;
+    e.natural_text_height = size.h;
+    Size content = {0};
+    Element[] items = layout_children(e);
+    for item in e.children { measure(item); }
+    for item in items {
+      Style cs = item.style;
+      if (item.width_reflow || cs.width.unit == Unit::Percent ||
+          (s.axis == Axis::Row && cs.basis.unit == Unit::Percent)) e.width_reflow = true;
+    }
+    if (s.axis == Axis::Overlay) {
+      for item in items {
+        content.w = max(content.w, item.intrinsic.w);
+        content.h = max(content.h, item.intrinsic.h);
+      }
+    } else if (items.len > 0 || (s.axis == Axis::Grid && s.grid != null)) {
+      float width = s.width.unit == Unit::Pixels
+        ? limit(s.width.value, s.min_width, s.max_width) : -1;
+      float height = s.height.unit == Unit::Pixels
+        ? limit(s.height.value, s.min_height, s.max_height) : -1;
+      content = intrinsic_layout(e, items, width, height);
+    }
+    size.w = max(size.w, content.w) + s.padding.left + s.padding.right;
+    size.h = max(size.h, content.h) + s.padding.top + s.padding.bottom;
+    size.w = limit(resolve(s.width, -1, size.w), s.min_width, s.max_width);
+    size.h = limit(resolve(s.height, -1, size.h), s.min_height, s.max_height);
+    if (s.aspect_ratio > 0) {
+      if (s.height.unit != Unit::Auto && s.width.unit == Unit::Auto) {
+        size.w = limit(size.h * s.aspect_ratio, s.min_width, s.max_width);
+      } else if (s.height.unit == Unit::Auto) {
+        size.h = limit(max(size.h, size.w / s.aspect_ratio), s.min_height, s.max_height);
+      }
+    }
+    e.intrinsic = size;
+    return size;
+  }
+
+  static Size child_size(Element item, Bounds area, Axis axis, Align align) {
+    Style s = layout_style(item);
+    bool scale_width = align == Align::Stretch && axis != Axis::Row && area.w >= 0;
+    bool scale_height = align == Align::Stretch && axis != Axis::Column && area.h >= 0;
+    float width = resolve(s.width, area.w, scale_width ? area.w : item.intrinsic.w);
+    width = limit(width, s.min_width, s.max_width);
+    float height = item.intrinsic.h;
+    if (s.height.unit == Unit::Auto && axis != Axis::Row && !scale_height) {
+      height = fit_height(item, width);
+    }
+    height = resolve(s.height, area.h, scale_height ? area.h : height);
+    return Size{
+      .w = width,
+      .h = limit(height, s.min_height, s.max_height)
+    };
+  }
+
+  static float cross_offset(Align align, float space) {
+    if (align == Align::Center) return space / 2;
+    if (align == Align::End || align == Align::PhysicalEnd) return space;
+    return 0;
+  }
+
+  static float fit_height(Element e, float width) {
+    Style s = layout_style(e);
+    if (!e.width_reflow || s.height.unit == Unit::Pixels) return e.intrinsic.h;
+    if (e.fitted_width == width) return e.fitted_height;
+    Bounds area = Bounds{ .w = max(0, width - s.padding.left - s.padding.right), .h = -1 };
+    Element[] items = layout_children(e);
+    float height = 0;
+    if (s.axis == Axis::Overlay) {
+      for item in items { height = max(height, child_size(item, area, s.axis, s.align).h); }
+    } else if (items.len > 0 || s.axis == Axis::Grid) {
+      height = intrinsic_layout(e, items, width, -1).h;
+    }
+    float text = e.wrap_text ? wrapped_height(e, area.w) : e.natural_text_height;
+    height = max(height, text);
+    height += s.padding.top + s.padding.bottom;
+    if (s.aspect_ratio > 0) height = max(height, width / s.aspect_ratio);
+    e.fitted_height = limit(height, s.min_height, s.max_height);
+    e.fitted_width = width;
+    return e.fitted_height;
+  }
+
+  static void set_scroll(Element e, Point overflow, ScrollPositions scrolls) {
+    if (e.style.overflow != Overflow::Scroll || e.id == null) return;
+    e.scroll_limits = Point{
+      .x = scroll_axis_enabled(e, true) ? max(0, overflow.x) : 0,
+      .y = scroll_axis_enabled(e, false) ? max(0, overflow.y) : 0,
+    };
+    ScrollHandle? handle = e.scroll_handle;
+    Point fallback = handle != null ? scroll_translation(e, handle.offset) : Point{};
+    apply_scroll_position(e, stored_scroll(scrolls, e, fallback));
+  }
+
+  static void place(Element e, Bounds rect, Bounds clip, ScrollPositions scrolls);
+
+  static float edge_offset(Length start, Length end, float extent) {
+    if (start.unit != Unit::Auto) return resolve(start, extent, 0);
+    return -resolve(end, extent, 0);
+  }
+
+  static void place_absolute(Element item, Bounds rect, Bounds area, Bounds clip, ScrollPositions scrolls) {
+    Style s = layout_style(item);
+    Edges edges = s.edges;
+    float left = resolve(edges.left, rect.w, 0);
+    float right = resolve(edges.right, rect.w, 0);
+    float top = resolve(edges.top, rect.h, 0);
+    float bottom = resolve(edges.bottom, rect.h, 0);
+    bool horizontal = edges.left.unit != Unit::Auto && edges.right.unit != Unit::Auto;
+    bool vertical = edges.top.unit != Unit::Auto && edges.bottom.unit != Unit::Auto;
+    float width = resolve(s.width, rect.w, horizontal ? rect.w - left - right : item.intrinsic.w);
+    width = limit(width, s.min_width, s.max_width);
+    float height = resolve(s.height, rect.h, vertical ? rect.h - top - bottom : fit_height(item, width));
+    height = limit(height, s.min_height, s.max_height);
+    float x = edges.left.unit != Unit::Auto ? rect.x + left :
+      edges.right.unit != Unit::Auto ? rect.x + rect.w - right - width : area.x;
+    float y = edges.top.unit != Unit::Auto ? rect.y + top :
+      edges.bottom.unit != Unit::Auto ? rect.y + rect.h - bottom - height : area.y;
+    place(item, bounds(x, y, width, height), clip, scrolls);
+  }
+
+  static Bounds relative_bounds(Element item, Bounds slot, Bounds area) {
+    Edges edges = item.style.edges;
+    slot.x += edge_offset(edges.left, edges.right, area.w);
+    slot.y += edge_offset(edges.top, edges.bottom, area.h);
+    return slot;
+  }
+
+  static void place_relative(Element item, Bounds slot, Bounds area, Bounds clip, ScrollPositions scrolls) {
+    place(item, relative_bounds(item, slot, area), clip, scrolls);
+  }
+
+  static void place_overlay(Element e, Element[] items, Bounds area, Bounds clip, ScrollPositions scrolls) {
+    Align align = e.style.align;
+    if (e.scroll_handle != null || scroll_axes(e) != ScrollAxes::Flow) {
+      Bounds[] slots = [];
+      float right = area.x + area.w;
+      float bottom = area.y + area.h;
+      for item in items {
+        Size size = child_size(item, area, Axis::Overlay, align);
+        Bounds slot = relative_bounds(item, bounds(area.x + cross_offset(align, area.w - size.w),
+          area.y + cross_offset(align, area.h - size.h), size.w, size.h), area);
+        slots.push(slot);
+        right = max(right, slot.x + slot.w);
+        bottom = max(bottom, slot.y + slot.h);
+      }
+      set_scroll(e, Point{ .x = right - area.x - area.w, .y = bottom - area.y - area.h }, scrolls);
+      commit_scroll_handle(e, area, slots);
+      Point translation = scroll_translation(e, e.scroll_position);
+      for i, item in items {
+        Bounds slot = slots[i];
+        slot.x += translation.x;
+        slot.y += translation.y;
+        place(item, slot, clip, scrolls);
+      }
+      return;
+    }
+    for item in items {
+      Size size = child_size(item, area, Axis::Overlay, align);
+      place_relative(item, bounds(area.x + cross_offset(align, area.w - size.w),
+        area.y + cross_offset(align, area.h - size.h), size.w, size.h), area, clip, scrolls);
+    }
+  }
+
+  static void place_frame(Element e, Bounds rect, Bounds clip) {
+    e.bounds = rect;
+    e.clip = e.deferred && !e.deferred_clip ? layout_anchors->viewport : clip;
+    e.layout_stamp = layout_anchors->stamp;
+    e.anchor_hidden = false;
+    e.scroll_max = 0;
+    e.scroll = 0;
+    e.scroll_position = Point{};
+    e.scroll_limits = Point{};
+    if (e.wrap_text) wrapped_height(e, inset_bounds(rect, e.style.padding).w);
+  }
+
+  static Bounds child_clip(Element e) {
+    return e.style.overflow == Overflow::Visible ? e.clip : intersect(e.clip, e.bounds);
+  }
+
+  static void place(Element e, Bounds rect, Bounds clip, ScrollPositions scrolls) {
+    place_frame(e, rect, clip);
+    if (e.list != null) {
+      Bounds area = inset_bounds(rect, e.style.padding);
+      place_measured_list(e, area, intersect(area, child_clip(e)), scrolls);
+      return;
+    }
+    Style s = e.style;
+    Bounds area = inset_bounds(rect, s.padding);
+    if (e.children.len == 0) {
+      commit_scroll_handle(e, area, []);
+      return;
+    }
+    Bounds inner_clip = child_clip(e);
+    Element[] items = layout_children(e);
+    if (items.len > 0) {
+      if (s.axis == Axis::Overlay) place_overlay(e, items, area, inner_clip, scrolls);
+      else if (s.axis == Axis::Block) place_block(e, items, scrolls);
+      else place_layout(e, items, area, inner_clip, scrolls);
+    } else commit_scroll_handle(e, area, []);
+    queue_anchors(e);
+    if (items.len == e.children.len) return;
+    Point translation = scroll_translation(e, e.scroll_position);
+    rect.x += translation.x;
+    rect.y += translation.y;
+    area.x += translation.x;
+    area.y += translation.y;
+    for item in e.children {
+      if (item.anchor == null && parent_positioned(e, item)) place_absolute(item, rect, area, inner_clip, scrolls);
+    }
+  }
+
+  static AnimationPass *layout_animations;
+
+  static void layout_root(Element root, Bounds rect, ScrollPositions scrolls, AnimationPass *animations,
+    const AnchorOptions *point_anchor) {
+    if (root == null) return;
+    AnimationPass *previous = layout_animations;
+    layout_animations = animations;
+    AnchorPass pass = AnchorPass{ .viewport = rect, .stamp = ++layout_stamp };
+    AnchorPass *previous_anchors = layout_anchors;
+    layout_anchors = &pass;
+    measure(root);
+    if (point_anchor != null) {
+      Bounds target = bounds(point_anchor->position.x, point_anchor->position.y, 0, 0);
+      Size size = child_size(root, rect, Axis::Overlay, Align::Start);
+      place(root, anchored_bounds(*point_anchor, target, size, rect, true), rect, scrolls);
+    } else if (root.anchor == null) place(root, rect, rect, scrolls);
+    else queue_anchor(root, rect, rect);
+    place_anchors(scrolls);
+    layout_anchors = previous_anchors;
+    layout_animations = previous;
+  }
+
+  static void layout_frame(Element root, Bounds rect, ScrollPositions scrolls, AnimationPass *animations) {
+    layout_root(root, rect, scrolls, animations, null);
+  }
+
+  void layout(Element root, Bounds rect, map[string, float] scrolls) {
+    layout_frame(root, rect, ScrollPositions{ .legacy = scrolls }, null);
+  }
+}
