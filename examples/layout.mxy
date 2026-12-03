@@ -1,0 +1,74 @@
+#include "ui.mxy"
+using ui;
+
+uint32_t ink() { return rgb(0x17243d); }
+uint32_t quiet() { return rgb(0x53627d); }
+
+// a rounded box with a label in it
+Element card(string title, uint32_t fill) {
+  Element e = label(title, 14, Font::Semibold, ink());
+  e.style.padding = inset(14, 14);
+  e.style.paint = Paint{ .fill = fill, .radius = 8 };
+  return e;
+}
+
+Element toolbar() {
+  Element bar = row();
+  bar.style.align = Align::Center;
+  bar.style.gap = 12;
+  bar.style.padding = inset(20, 12);
+  bar.style.paint.fill = rgb(0x202844);
+  child(bar, label("Layout", 18, Font::Semibold, rgb(0xffffff)));
+  child(bar, grow(div(), 1));
+  child(bar, label("rows, columns, gaps, padding, grid", 13, Font::Regular, rgb(0xb8c2da)));
+  return bar;
+}
+
+Element sidebar() {
+  Element side = div();
+  side.style.width = px(150);
+  side.style.gap = 6;
+  side.style.padding = inset(16, 16);
+  side.style.paint.fill = rgb(0xe8ecf3);
+  for name in ["Inbox", "Drafts", "Sent", "Archive"] {
+    child(side, label(name, 14, Font::Regular, ink()));
+  }
+  return side;
+}
+
+Element content() {
+  Element main = grow(div(), 1);
+  main.style.gap = 16;
+  main.style.padding = inset(20, 20);
+
+  // three equal columns; the six cards fill them row by row
+  Element cards = grid(3);
+  cards.style.gap = 10;
+  uint32_t[] fills = [rgb(0xd2e9e4), rgb(0xe5ebf6), rgb(0xf0e7f6)];
+  for i in 0..6 { child(cards, card("Card \(i + 1)", fills[i % 3])); }
+
+  // a fixed column for names and a flexible one for values
+  Element facts = grid_tracks([track(grid_px(90)), track(fr(1))], []);
+  facts.style.column_gap = px(12);
+  facts.style.row_gap = px(6);
+  for pair in [["Rows", "row()"], ["Columns", "div()"], ["Grids", "grid(3), grid_tracks(...)"]] {
+    child(facts, label(pair[0], 13, Font::Semibold, quiet()));
+    child(facts, label(pair[1], 13, Font::Mono, ink()));
+  }
+
+  return children(main, [label("Cards", 16, Font::Semibold, ink()), cards, facts]);
+}
+
+int main() {
+  return run((App app) => {
+    open_window(app, WindowOptions{ .title = "Layout", .width = 640, .height = 400 },
+      (Window window) => {
+        Element body = grow(row(), 1);
+        children(body, [sidebar(), content()]);
+
+        Element root = div();
+        root.style.paint.fill = rgb(0xf7f8fb);
+        return children(root, [toolbar(), body]);
+      });
+  });
+}

@@ -1,0 +1,61 @@
+#include "ui.mxy"
+using ui;
+
+uint32_t ink() { return rgb(0x17243d); }
+uint32_t quiet() { return rgb(0x53627d); }
+
+Element heading(string text) { return label(text, 15, Font::Semibold, ink()); }
+
+// an ordinary column that scrolls: every child is built and laid out
+Element notes(float height) {
+  Element pane = div();
+  pane.id = "notes";
+  pane.style.overflow = Overflow::Scroll;
+  pane.style.height = px(height);
+  pane.style.gap = 8;
+  pane.style.padding = inset(12, 12);
+  pane.style.paint = Paint{ .fill = rgb(0xffffff), .radius = 8, .border = 1, .stroke = rgb(0xd3d9e4) };
+  for i in 0..40 {
+    child(pane, label("Note \(i + 1)", 14, Font::Regular, ink()));
+  }
+  return pane;
+}
+
+// one row of the long list; only the rows in view are built
+Element entry(int index) {
+  Element line = row();
+  line.style.align = Align::Center;
+  line.style.padding = inset(12, 0);
+  line.style.paint.fill = index % 2 == 0 ? rgb(0xffffff) : rgb(0xeef1f6);
+  child(line, label("Row \(index + 1)", 14, Font::Regular, ink()));
+  child(line, grow(div(), 1));
+  child(line, label("index \(index)", 13, Font::Mono, quiet()));
+  return line;
+}
+
+int main() {
+  int count = 100000;
+  return run((App app) => {
+    open_window(app, WindowOptions{ .title = "Lists", .width = 560, .height = 380 },
+      (Window window) => {
+        // the panes fill the window below their headings
+        float height = max(80, window.viewport.h - 72);
+
+        Element left = div();
+        left.style.width = px(180);
+        left.style.gap = 10;
+        children(left, [heading("40 notes"), notes(height)]);
+
+        Element right = grow(div(), 1);
+        right.style.gap = 10;
+        Element rows = virtual_list(window, "rows", count, 32, height, (int i) => entry(i));
+        children(right, [heading("\(count) rows"), rows]);
+
+        Element root = row();
+        root.style.gap = 20;
+        root.style.padding = inset(20, 20);
+        root.style.paint.fill = rgb(0xf4f5f8);
+        return children(root, [left, right]);
+      });
+  });
+}

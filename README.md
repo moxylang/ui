@@ -8,7 +8,8 @@ text, controls, focus, scrolling and accessibility are written in Moxy.
 Runs on macOS (AppKit and Metal), Linux (Wayland or X11, Vulkan) and Windows
 (Win32, Direct3D 12 or Vulkan), with an experimental WebGPU build for browsers.
 
-Tutorials and docs are coming to [ui.moxy.codes](https://ui.moxy.codes).
+Tutorials and docs are at [ui.moxy.codes](https://ui.moxy.codes), and in
+[`docs/`](docs) here.
 
 ## Hello
 
@@ -94,6 +95,7 @@ Linux and Windows need more system packages: see [docs/building.md](docs/buildin
 
 ## More
 
+- [docs/tutorial](docs/tutorial/README.md): five short programs, from a window to a text field
 - [docs/framework.md](docs/framework.md): the full API, area by area
 - [docs/platforms.md](docs/platforms.md): what each backend uses
 - [docs/web.md](docs/web.md): the WebGPU build
