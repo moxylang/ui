@@ -26,7 +26,7 @@ static void codec() {
   SurfaceStream image = surface_stream();
   uint8_t[] png = probe.png;
   assert(mx_clipboard_decode(&png[0], png.len, 0, &image, clipboard_pixels) == 1);
-  SurfacePixels pixels = image.frame;
+  SurfacePixels pixels = image.frame!;
   assert(pixels.width == 2 && pixels.height == 2 && pixels.stride == 8);
   for i in 0..8 {
     assert(pixels.bytes[i] == bytes[i] && pixels.bytes[i + 8] == bytes[i + 12]);
@@ -55,7 +55,7 @@ static int headless(App app) {
     probe.image = result.unwrap();
     probe.pasted = true;
   }));
-  assert(probe.pasted && probe.image!.id != source.id && probe.image!.frame.bytes[0] == 64);
+  assert(probe.pasted && probe.image!.id != source.id && probe.image!.frame!.bytes[0] == 64);
   clipboard_write("Replacement");
   assert(clipboard_paste_image(window, (Result<SurfaceStream> result) => {
     probe.empty = result.is_err();

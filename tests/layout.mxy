@@ -62,8 +62,8 @@ static void fractional_flex() {
 static void explicit_tracks() {
   Element root = grid_tracks([track(grid_px(60)), track(fr(1)), track(fr(2))],
     [track(grid_px(30)), track(grid_auto())]);
-  root.style.grid.column_gap = px(6);
-  root.style.grid.row_gap = px(4);
+  root.style.grid!.column_gap = px(6);
+  root.style.grid!.row_gap = px(4);
   Element left = grid_place(div(), grid_span(1, 2), grid_lines(1, 2));
   Element middle = grid_place(div(), grid_lines(1, 2), grid_span(2, 1));
   Element last = grid_place(item_size(25, 24), grid_lines(2, 3), grid_lines(-2, -1));
@@ -83,7 +83,7 @@ static void explicit_tracks() {
     [track(grid_px(20)), track(grid_px(20)), track(grid_px(20))]);
   proportional.id = "scroll-grid";
   proportional.style.overflow = Overflow::Scroll;
-  proportional.style.grid.row_gap = px(4);
+  proportional.style.grid!.row_gap = px(4);
   Element overflow = grid_place(div(), grid_span(-2, 1), grid_span(2, 1));
   child(proportional, overflow);
   layout(proportional, bounds(0, 0, 200, 29), {"scroll-grid": 99.0f});
@@ -102,7 +102,7 @@ static void auto_placement() {
   GridTrack column = track(grid_px(40));
   GridTrack row = track(grid_px(18));
   Element root = grid_tracks([column, column, column], [row]);
-  root.style.grid.auto_rows = [row];
+  root.style.grid!.auto_rows = [row];
   Element first = grid_place(div(), grid_lines(0, 0), grid_span(0, 2));
   Element blocked = grid_place(div(), grid_lines(0, 0), grid_span(0, 2));
   Element small = div();
@@ -110,13 +110,13 @@ static void auto_placement() {
   layout(root, bounds(0, 0, 120, 80), {});
   assert(blocked.bounds.x == 0 && blocked.bounds.y == 18);
   assert(small.bounds.x == 80 && small.bounds.y == 18);
-  root.style.grid.flow = GridFlow::RowDense;
+  root.style.grid!.flow = GridFlow::RowDense;
   layout(root, bounds(0, 0, 120, 80), {});
   assert(small.bounds.x == 80 && small.bounds.y == 0);
 
   Element vertical = grid_tracks([column], [row, track(grid_px(25))]);
-  vertical.style.grid.flow = GridFlow::Column;
-  vertical.style.grid.auto_columns = [track(grid_px(35))];
+  vertical.style.grid!.flow = GridFlow::Column;
+  vertical.style.grid!.auto_columns = [track(grid_px(35))];
   Element top = div();
   Element foot = div();
   Element next = div();
@@ -130,9 +130,9 @@ static void auto_placement() {
 static void dense_columns_with_implicit_rows() {
   GridTrack row = track(grid_px(18));
   Element root = grid_tracks([track(grid_px(40))], [row, row, row]);
-  root.style.grid.auto_rows = [track(grid_px(12)), track(grid_px(14))];
-  root.style.grid.auto_columns = [track(grid_px(30))];
-  root.style.grid.flow = GridFlow::Column;
+  root.style.grid!.auto_rows = [track(grid_px(12)), track(grid_px(14))];
+  root.style.grid!.auto_columns = [track(grid_px(30))];
+  root.style.grid!.flow = GridFlow::Column;
   Element blocker = grid_place(div(), grid_lines(-5, -4), grid_span(1, 1));
   Element first = grid_place(div(), grid_span(0, 2), grid_lines(0, 0));
   Element second = grid_place(div(), grid_span(0, 2), grid_lines(0, 0));
@@ -148,7 +148,7 @@ static void dense_columns_with_implicit_rows() {
   assert(second.bounds.x == 40 && second.bounds.y == 0);
   assert(small.bounds.x == 40 && small.bounds.y == 32);
   assert(badge.bounds.x == 40 && badge.bounds.y == 0);
-  root.style.grid.flow = GridFlow::ColumnDense;
+  root.style.grid!.flow = GridFlow::ColumnDense;
   layout(root, bounds(0, 0, 130, 90), {});
   assert(small.bounds.x == 0 && small.bounds.y == 50);
   assert(badge.bounds.x == 40 && badge.bounds.y == 0);
@@ -156,7 +156,7 @@ static void dense_columns_with_implicit_rows() {
 
 static void responsive_tracks() {
   Element root = grid_tracks([minmax(grid_px(90), fr(1))], []);
-  root.style.grid.repeat_columns = GridRepeat::AutoFit;
+  root.style.grid!.repeat_columns = GridRepeat::AutoFit;
   root.style.gap = 10;
   Element first = div();
   first.style.height = px(20);
@@ -165,7 +165,7 @@ static void responsive_tracks() {
   children(root, [first, second]);
   layout(root, bounds(0, 0, 340, 60), {});
   assert(near(first.bounds.w, 165) && near(second.bounds.x, 175));
-  root.style.grid.repeat_columns = GridRepeat::AutoFill;
+  root.style.grid!.repeat_columns = GridRepeat::AutoFill;
   layout(root, bounds(0, 0, 340, 60), {});
   assert(near(first.bounds.w, 320.0f / 3) && near(second.bounds.x, 350.0f / 3));
   layout(root, bounds(0, 0, 170, 60), {});
@@ -175,7 +175,7 @@ static void responsive_tracks() {
 static void fractional_track_minimums() {
   Element root = grid_tracks([minmax(grid_px(80), fr(0.1f)), track(fr(1)), track(fr(0.25f))],
     [track(grid_px(30))]);
-  root.style.grid.column_gap = px(10);
+  root.style.grid!.column_gap = px(10);
   Element first = div(), second = div(), third = div();
   children(root, [first, second, third]);
   layout(root, bounds(0, 0, 210, 30), {});
@@ -189,7 +189,7 @@ static void spanning_track_minimums() {
     minmax(grid_auto(), grid_px(40)), fit_content(px(60)),
     minmax(grid_auto(), fr(0.5f)), minmax(min_content(), fr(1.5f)),
   ], [track(grid_px(28)), track(grid_px(12))]);
-  root.style.grid.column_gap = px(4);
+  root.style.grid!.column_gap = px(4);
   Element intrinsic = grid_place(div(), grid_span(1, 1), grid_span(1, 2));
   intrinsic.style.width = px(120);
   Element flexible = grid_place(div(), grid_span(1, 1), grid_span(3, 2));
@@ -213,8 +213,8 @@ static void spanning_track_minimums() {
 
 static void absolute_collapsed_grid_area() {
   Element root = grid_tracks([minmax(grid_px(60), fr(1))], [track(grid_px(25))]);
-  root.style.grid.repeat_columns = GridRepeat::AutoFit;
-  root.style.grid.column_gap = px(10);
+  root.style.grid!.repeat_columns = GridRepeat::AutoFit;
+  root.style.grid!.column_gap = px(10);
   Element first = grid_place(div(), grid_span(1, 1), grid_span(2, 1));
   Element last = grid_place(div(), grid_span(1, 1), grid_span(5, 1));
   Element badge = grid_place(div(), grid_span(1, 1), grid_lines(3, 5));
@@ -230,7 +230,7 @@ static void absolute_collapsed_grid_area() {
 
 static void grid_item_baselines() {
   Element root = grid_tracks([track(grid_px(80)), track(grid_px(90))], []);
-  root.style.grid.align_items = GridAlign::Baseline;
+  root.style.grid!.align_items = GridAlign::Baseline;
   Element small = label("Small", 13, Font::Regular, rgb(0));
   Element large = label("Large", 27, Font::Regular, rgb(0));
   small.style.margin.top = px(3);
@@ -263,7 +263,7 @@ static void scrolling_intrinsic_rows() {
   root.style.overflow = Overflow::Scroll;
   root.style.gap = 6;
   root.style.padding.right = 8;
-  root.style.grid.auto_rows = [track(max_content())];
+  root.style.grid!.auto_rows = [track(max_content())];
   Element lead = wrapped_label("Cue destination and monitoring mix", 14, Font::Semibold, rgb(0));
   lead.style.padding = inset(13, 8);
   lead.style.min_height = 36;
@@ -584,15 +584,15 @@ static void wrapped_scroll() {
     }
     return pane;
   })!;
-  assert(window.root.scroll_max == 35);
-  assert(window.root.children[0].bounds.y == 5 && window.root.children[2].bounds.y == -35);
+  assert(window.root!.scroll_max == 35);
+  assert(window.root!.children[0].bounds.y == 5 && window.root!.children[2].bounds.y == -35);
   focus(window, "item2");
   test_dispatch(window, Event{ .kind = EventKind::Move, .at = Point{ .x = 1, .y = 1 } });
-  assert(window.root.scroll == 35 && window.root.children[2].bounds.y == 0);
+  assert(window.root!.scroll == 35 && window.root!.children[2].bounds.y == 0);
   test_dispatch(window, Event{
     .kind = EventKind::Scroll, .at = Point{ .x = 1, .y = 1 }, .delta = Point{ .y = 35 }
   });
-  assert(window.root.scroll == 0 && window.root.children[0].bounds.y == 5);
+  assert(window.root!.scroll == 0 && window.root!.children[0].bounds.y == 5);
 }
 
 static void scroll() {

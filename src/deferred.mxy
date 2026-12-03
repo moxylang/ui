@@ -56,7 +56,7 @@ namespace ui {
   static Element[] scene_hit_path(Window window, Point at) {
     Element[] path = deferred_hit_path(window.deferred_draws, at);
     if (path.len) return path;
-    Element tree = window.scene_root;
+    Element? tree = window.scene_root;
     return tree != null && !tree.deferred ? hit_path(tree, at) : [];
   }
 

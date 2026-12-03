@@ -118,10 +118,10 @@ static void follow_tail() {
 
   Event wheel = Event{ .kind = EventKind::Scroll, .at = Point{ .x = 20, .y = 20 },
     .delta = Point{ .y = 50 } };
-  float before = window.root.scroll;
+  float before = window.root!.scroll;
   assert(input_pointer(window, 5, wheel));
   assert(input_pointer(window, 5, wheel) && !list_is_following_tail(state));
-  assert(requested_scroll(window, window.root).y == before - 100);
+  assert(requested_scroll(window, window.root!).y == before - 100);
   test_refresh(window);
   ListPosition earlier = list_position(state);
   assert(list_splice(window, state, 16, 0, 1));
@@ -159,13 +159,13 @@ static void follow_empty() {
   Window window = test_window(100, 80, (Window window) => {
     return measured_list(window, "list", state, 80, (int index) => sized_row("row.\(index)", 15));
   })!;
-  assert(list_is_following_tail(state) && window.root.children.len == 0);
+  assert(list_is_following_tail(state) && window.root!.children.len == 0);
   assert(list_splice(window, state, 0, 0, 10));
   test_refresh(window);
   check_tail(window, state);
   assert(list_splice(window, state, 0, 10, 0));
   test_refresh(window);
-  assert(list_is_following_tail(state) && window.root.children.len == 0);
+  assert(list_is_following_tail(state) && window.root!.children.len == 0);
 }
 
 static void reflow_and_dependencies() {

@@ -72,16 +72,16 @@ static void shaping() {
   Window window = test_window(128, 126, (Window window) =>
     text_area(window, "document", input, "Notes", 126, ControlTheme{}))!;
   assert(key(window, KeyTab, 0) && key(window, KeyHome, 0));
-  assert(input.area.lines.len == 1);
-  float normal = input.area.lines[0].height;
+  assert(input.area!.lines.len == 1);
+  float normal = input.area!.lines[0].height;
   assert(set_text_format(input, 0, 4, TextFormat{ .size = 40, .effects = Bold }));
-  assert(key(window, KeyHome, 0) && input.area.lines.len > 1);
-  EditorLine first = input.area.lines[0];
+  assert(key(window, KeyHome, 0) && input.area!.lines.len > 1);
+  EditorLine first = input.area!.lines[0];
   assert(first.height > normal && first.baseline > 20 && first.end > first.start);
   float after_first = line_x(first, 1);
   assert(after_first > 20 && hit_line(first, after_first - 1) == 1);
   assert(undo_text(input));
-  assert(key(window, KeyHome, 0) && input.area.lines.len == 1);
+  assert(key(window, KeyHome, 0) && input.area!.lines.len == 1);
 
   void *line = rich_line([formatted_span("ab אב cd", TextFormat{ .effects = Bold })], 0);
   assert(line != null);

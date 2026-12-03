@@ -23,14 +23,14 @@ static void editor_wrap(float width) {
     text_area(target, "document", input, "Notes", 126, ControlTheme{}))!;
   assert(test_dispatch(window, Event{ .kind = EventKind::Key, .key = KeyTab }));
   assert(test_dispatch(window, Event{ .kind = EventKind::Key, .key = KeyHome }));
-  assert(input.area.lines.len > 1);
+  assert(input.area!.lines.len > 1);
   long start = 0;
-  for line in input.area.lines {
+  for line in input.area!.lines {
     assert(line.start == start && line.end > start && line.next == line.end);
     long end = line.end;
     while (end > start && input.value[end - 1] == ' ') end--;
     TextSpan[] visible = text_spans(input.value, input.style.formats, start, end);
-    assert(rich_size(visible).w <= input.area.width + 0.1f);
+    assert(rich_size(visible).w <= input.area!.width + 0.1f);
     start = line.next;
   }
   assert(start == input.value.len);
@@ -72,8 +72,8 @@ static void paragraph_direction(string prefix, string tail, TextDirection direct
     text_area(target, "document", input, "Notes", 126, ControlTheme{}))!;
   assert(test_dispatch(window, Event{ .kind = EventKind::Key, .key = KeyTab }));
   assert(test_dispatch(window, Event{ .kind = EventKind::Key, .key = KeyHome }));
-  assert(input.area.lines.len == 2);
-  EditorLine continuation = input.area.lines[1];
+  assert(input.area!.lines.len == 2);
+  EditorLine continuation = input.area!.lines[1];
   assert(continuation.start == prefix.len && continuation.end == value.len);
   assert(continuation.text == tail && continuation.direction == direction);
   void *editor = editor_shape(continuation, rgb(0));

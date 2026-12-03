@@ -10,7 +10,7 @@ namespace ui {
   ref struct SurfaceStream {
     uint64_t id;
     uint64_t revision;
-    SurfacePixels frame;
+    SurfacePixels? frame;
   }
 
   struct NativeSurfacePaint {
@@ -56,7 +56,7 @@ namespace ui {
     redraw_surface(window);
   }
 
-  Result<void> write_surface_png(SurfacePixels frame, string path) {
+  Result<void> write_surface_png(SurfacePixels? frame, string path) {
 #ifdef __wasi__
     (void)frame;
     (void)path;
@@ -83,7 +83,7 @@ namespace ui {
   bool paint_surface(Canvas canvas, SurfaceStream? stream, Bounds rect, float radius, ImageFit fit) {
     if (stream == null || stream.frame == null || !surface_visible(canvas, rect)) return false;
     NativeSurfacePaint paint = surface_paint(canvas, rect, radius, fit);
-    SurfacePixels frame = stream.frame;
+    SurfacePixels frame = stream.frame!;
     return mxp_surface_rgba(canvas.native, stream.id, stream.revision, frame.bytes, frame.storage.len,
       frame.width, frame.height, frame.stride, &paint) != 0;
   }

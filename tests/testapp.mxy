@@ -50,7 +50,7 @@ static int exercise_unfocused_start(App app) {
   Window owner = open_probe(app)!;
   Window sample = open_window(app, WindowOptions{ .initially_unfocused = true },
     (Window window) => label("Preview", 12, Font::Regular, rgb(0)))!;
-  assert(sample != null && window_visibility(sample) == WindowVisibility::WindowVisible && sample.root.text == "Preview");
+  assert(sample != null && window_visibility(sample) == WindowVisibility::WindowVisible && sample.root!.text == "Preview");
   assert(active_window(app) == owner && !window_is_active(sample));
   assert(app_windows(app) == [owner, sample]);
   assert(window_stack(app).unwrap() == [sample, owner]);

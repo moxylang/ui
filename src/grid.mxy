@@ -54,14 +54,15 @@ namespace ui {
   }
 
   static void configure_grid(Style s, NativeLayoutConfig *config) {
-    GridTemplate template = s.grid;
+    GridTemplate? grid = s.grid;
     config->grid.justify_items = config->align;
     config->justify = (int)AlignLines::Start;
     config->align_lines = (int)AlignLines::Start;
-    if (template == null) {
+    if (grid == null) {
       config->grid.uniform_columns = s.columns > 0 ? s.columns : 1;
       return;
     }
+    GridTemplate template = grid!;
     config->grid.columns = native_tracks(template.columns, template.repeat_columns);
     config->grid.rows = native_tracks(template.rows, template.repeat_rows);
     config->grid.auto_columns = native_tracks(template.auto_columns, GridRepeat::Once);

@@ -55,8 +55,8 @@ static void pointer_units() {
   assert(test_dispatch(window, Event{ .kind = EventKind::Down, .key = 1, .at = Point{ .x = 22, .y = 16 },
     .click_count = 3 }));
   assert(area.anchor == 0 && area.cursor == "first café".len);
-  EditorLine end = area.area.lines[1];
-  Point on_second = Point{ .x = 22, .y = editor_box(window.root.bounds).y + end.y + end.height / 2 };
+  EditorLine end = area.area!.lines[1];
+  Point on_second = Point{ .x = 22, .y = editor_box(window.root!.bounds).y + end.y + end.height / 2 };
   assert(test_dispatch(window, Event{ .kind = EventKind::Move, .key = 1, .at = on_second }));
   assert(area.anchor == 0 && area.cursor == area.value.len);
   close_window(window);
@@ -97,12 +97,12 @@ void main() {
   test_refresh(window);
   assert(key(window, KeyHome, primary));
   assert(key(window, KeyEnd, 0));
-  assert(document.area.lines.len > 9 && document.cursor == document.area.lines[0].end);
+  assert(document.area!.lines.len > 9 && document.cursor == document.area!.lines[0].end);
   assert(key(window, KeyHome, 0) && document.cursor == 0);
   assert(test_dispatch(window, Event{
     .kind = EventKind::Scroll, .at = Point{ .x = 38, .y = 30 }, .delta = Point{ .y = -60 },
   }));
-  assert(document.area.scroll == 60);
+  assert(document.area!.scroll == 60);
   assert(test_dispatch(window, Event{ .kind = EventKind::Down, .key = 1, .at = Point{ .x = 12, .y = 30 } }));
   long at = document.cursor;
   assert(at > 0 && document.anchor == at);

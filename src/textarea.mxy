@@ -1,4 +1,10 @@
 namespace ui {
+  // a text area lays out its lines here; a single-line field never needs one
+  static TextAreaLayout area_of(TextInput input) {
+    if (input.area == null) input.area = TextAreaLayout{};
+    return input.area!;
+  }
+
   static void paint_editor_range(Canvas frame, EditorLine line, void *shape, long start, long end,
     float x, float y, uint32_t color, bool underline) {
     if (start >= line.next || end <= line.start || start >= end) return;
@@ -50,7 +56,7 @@ namespace ui {
   }
 
   static EditorLine prepare_area(TextInput input, TextDisplay display, Bounds box, bool active) {
-    TextAreaLayout area = input.area;
+    TextAreaLayout area = area_of(input);
     bool reflow = layout_area(area, display.value, display.formats, box.w);
     EditorLine caret = area.lines[line_at_byte(area, display.cursor, area.upstream && !has_mark(input))];
     if (active && (area.follow || reflow)) {
@@ -73,9 +79,10 @@ namespace ui {
     clip = intersect(clip, box);
     TextDisplay display = text_display(input);
     EditorLine caret = prepare_area(input, display, box, active);
-    float top = box.y - input.area.scroll;
-    for line in input.area.lines {
-      bool upstream = !marked && input.area.upstream && line.start == caret.start &&
+    TextAreaLayout area = area_of(input);
+    float top = box.y - area.scroll;
+    for line in area.lines {
+      bool upstream = !marked && area.upstream && line.start == caret.start &&
         line.end == display.cursor && line.next == line.end && line.start < line.end;
       accessible_editor_line(token, line, box.x, top + line.y, clip, upstream);
     }
@@ -91,7 +98,7 @@ namespace ui {
 
   static void draw_area(Canvas frame, TextInput input, string hint, int token, bool active,
     ControlTheme theme) {
-    TextAreaLayout area = input.area;
+    TextAreaLayout area = area_of(input);
     TextDisplay display = text_display(input);
     Bounds box = editor_box(frame.bounds);
     frame.clip = intersect(frame.clip, box);
@@ -130,7 +137,7 @@ namespace ui {
     bool vertical = event.key == KeyUp || event.key == KeyDown ||
       event.key == KeyPageUp || event.key == KeyPageDown;
     if (!vertical && !line_command && event.key != KeyHome && event.key != KeyEnd) return false;
-    TextAreaLayout area = input.area;
+    TextAreaLayout area = area_of(input);
     layout_area(area, input.value, input.style.formats, box.w);
     int index = line_at_byte(area, input.cursor, area.upstream);
     EditorLine current = area.lines[index];
@@ -174,7 +181,7 @@ namespace ui {
   }
 
   static bool area_event(TextInput input, Event event) {
-    TextAreaLayout area = input.area;
+    TextAreaLayout area = area_of(input);
     Bounds box = editor_box(event.bounds);
     sync_text(input);
     if (event.kind == EventKind::Key && move_area_caret(input, event, box)) return true;
@@ -213,7 +220,7 @@ namespace ui {
   }
 
   Element text_area(Window window, string id, TextInput input, string hint, float height, ControlTheme theme) {
-    if (input.area == null) input.area = TextAreaLayout{};
+    area_of(input);
     bool active = focused(window, id);
     int token = window.token;
     Element e = text_control(id, input, hint, theme, active, Role::TextArea, max(40, height),
@@ -226,9 +233,10 @@ namespace ui {
     e.on_drop = (Drop drop) => {
       replace_selection(input, drop.value, true);
       sync_owner_input_method(owner, id, input);
-      input.area.follow = true;
-      input.area.vertical = false;
-      input.area.upstream = false;
+      TextAreaLayout area = area_of(input);
+      area.follow = true;
+      area.vertical = false;
+      area.upstream = false;
       return true;
     };
     e.on_event = (Event event) => {

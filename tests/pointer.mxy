@@ -164,12 +164,12 @@ static void scrolling() {
   Event wheel = Event{ .kind = EventKind::Scroll, .at = Point{ .x = 26, .y = 30 },
     .delta = Point{ .y = -20 } };
   probe.prevent = true;
-  assert(test_dispatch(window, wheel) && window.root.scroll == 0);
+  assert(test_dispatch(window, wheel) && window.root!.scroll == 0);
   send(window, EventKind::Down, Point{ .x = 87, .y = 8 });
   assert(!window.scrollbar_drag.held);
   probe.prevent = false;
   probe.stop = true;
-  assert(test_dispatch(window, wheel) && window.root.scroll == 20);
+  assert(test_dispatch(window, wheel) && window.root!.scroll == 20);
   send(window, EventKind::Down, Point{ .x = 87, .y = 25 });
   assert(window.scrollbar_drag.held);
   send(window, EventKind::Up, Point{ .x = 87, .y = 25 });

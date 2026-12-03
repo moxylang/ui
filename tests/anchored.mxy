@@ -109,7 +109,7 @@ static void scrolling_trigger() {
       trigger, sized("tail", 120, 120)]);
     return track_scroll(live, pane, scroll);
   })!;
-  assert(by_id(window.root, "popup")!.bounds.y == 44 && window.root.scroll_max == 90);
+  assert(by_id(window.root, "popup")!.bounds.y == 44 && window.root!.scroll_max == 90);
   scroll_set_offset(scroll, Point{ .y = -25 });
   test_refresh(window);
   assert(by_id(window.root, "popup")!.bounds.y == 19);

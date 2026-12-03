@@ -34,9 +34,9 @@ namespace ui {
       clip.x, clip.y, clip.w, clip.h, upstream, visible ? line.text : null, shape);
   }
 
-  static void publish_accessibility(Window window, Element root) {
+  static void publish_accessibility(Window window, Element? root) {
     mxp_access_begin(window.token);
-    Element scene = window.prompt == null ? window.scene_root : root;
+    Element? scene = window.prompt == null ? window.scene_root : root;
     if (scene != null && !scene.deferred) accessible_node(window, scene, "tree", null, false);
     if (window.prompt == null) {
       for draw in window.deferred_draws {

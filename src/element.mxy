@@ -116,7 +116,7 @@ namespace ui {
     Length column_gap;
     int columns;
     int span;
-    GridTemplate grid;
+    GridTemplate? grid;
     GridPlacement grid_column;
     GridPlacement grid_row;
     GridAlign grid_justify_self;

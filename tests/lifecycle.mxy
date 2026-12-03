@@ -36,7 +36,7 @@ static void check_frame_callbacks() {
   test_advance(other, 1);
   assert(trial.requests == 0);
   test_advance(window, 0.25);
-  assert(trial.requests == 2 && window.root.text == "2");
+  assert(trial.requests == 2 && window.root!.text == "2");
   test_refresh(window);
   assert(trial.requests == 2);
   test_advance(window, 0.5);

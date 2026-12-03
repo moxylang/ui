@@ -118,9 +118,9 @@ static void horizontal_overlay() {
     child(pane, sized("content", 180, 130));
     return scroll_overflow(pane, ScrollAxes::Horizontal);
   })!;
-  expect_point(window.root.scroll_limits, 80, 0);
+  expect_point(window.root!.scroll_limits, 80, 0);
   assert(test_dispatch(window, Event{ .kind = EventKind::Scroll, .at = point(25, 25), .delta = point(0, -19) }));
-  expect_point(window.root.scroll_position, 19, 0);
+  expect_point(window.root!.scroll_position, 19, 0);
   Bounds content = by_id(window.root, "content")!.bounds;
   assert(content.x == -19 && content.y == 0);
 }

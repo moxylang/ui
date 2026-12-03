@@ -38,9 +38,10 @@ namespace ui {
 
   static Element[] focused_path(Window window) {
     Element[] path = [];
-    if (window.root == null) return path;
-    if (window.focused != null && action_path(window.root, window.focused, &path)) return path;
-    path.push(window.root);
+    Element? root = window.root;
+    if (root == null) return path;
+    if (window.focused != null && action_path(root, window.focused, &path)) return path;
+    path.push(root!);
     return path;
   }
 

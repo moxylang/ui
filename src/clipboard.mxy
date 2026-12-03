@@ -73,7 +73,7 @@ namespace ui {
       return false;
     App? app = window.app;
     if (app == null) return false;
-    SurfacePixels frame = source.frame;
+    SurfacePixels frame = source.frame!;
     if ((uint64_t)frame.width * frame.height > 4096u * 4096u) return false;
     HeadlessRuntime? host = app.headless;
     if (host != null) {

@@ -27,8 +27,8 @@ namespace ui {
     int token;
     weak App app;
     fn(Window) -> Element view;
-    Element root;
-    Element scene_root;
+    Element? root;
+    Element? scene_root;
     WindowPrompt? prompt;
     string title;
     Signal? title_signal;
@@ -402,8 +402,8 @@ namespace ui {
     };
     mxp_text_rendering(native, (int)window_text_rendering_mode(window));
     AnimationWake wake = {0};
-    if (window.scene_root != null && !window.scene_root.deferred)
-      paint_element(window, canvas, window.scene_root, &wake);
+    Element? scene = window.scene_root;
+    if (scene != null && !scene.deferred) paint_element(window, canvas, scene!, &wake);
     for draw in window.deferred_draws {
       Canvas layer = canvas;
       layer.opacity = draw.opacity;

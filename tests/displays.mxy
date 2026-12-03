@@ -77,7 +77,7 @@ static int exercise(App app) {
   assert(test_advance_app(app, 0));
   assert(calls.topology == 1 && calls.stayed == 1 && calls.moved == 1);
   assert(displays(app).len == 2 && primary_display(app).id == studio.id);
-  assert(moving.root.text == "Booth" && staying.root.text == "Studio");
+  assert(moving.root!.text == "Booth" && staying.root!.text == "Studio");
   assert(window_display(moving).scale == 2 && window_refresh_interval(moving) == 1.0 / 120);
   assert(window_display(moving).bounds.x == -900 && window_display(staying).visible_bounds.y == 28);
 
@@ -85,7 +85,7 @@ static int exercise(App app) {
   assert(test_set_window_display(moving, 0));
   assert(window_display(moving).id == studio.id && calls.moved == 1);
   assert(test_advance_app(app, 0) && calls.moved == 2 && calls.topology == 1);
-  assert(moving.root.text == "Studio");
+  assert(moving.root!.text == "Studio");
   assert(test_set_window_display(moving, booth.id));
   booth.refresh_hz = 90;
   assert(test_set_displays(app, [studio, booth]));

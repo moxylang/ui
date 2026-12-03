@@ -37,19 +37,19 @@ static void vertical_drag() {
   pointer(window, EventKind::Move, 125, 10, 0);
   assert(window.scrollbar_hover == "pane" && window.hovered == null);
   pointer(window, EventKind::Down, 125, 10, 1);
-  assert(window.scrollbar_drag.id == "pane" && window.root.scroll == 0);
+  assert(window.scrollbar_drag.id == "pane" && window.root!.scroll == 0);
   assert(window.focused == "pane" && window.pressed == null);
   pointer(window, EventKind::Move, 10, 45, 1);
-  assert(window.root.scroll > 104.9f && window.root.scroll < 105.1f);
+  assert(window.root!.scroll > 104.9f && window.root!.scroll < 105.1f);
   pointer(window, EventKind::Leave, -10, 110, 0);
   assert(window.scrollbar_drag.id == "pane" && window.scrollbar_hover == null);
   pointer(window, EventKind::Up, -10, 115, 1);
-  assert(window.scrollbar_drag.id == null && window.root.scroll == 200);
+  assert(window.scrollbar_drag.id == null && window.root!.scroll == 200);
   assert(window.focused == "pane" && events.clicks == 0);
 
   pointer(window, EventKind::Down, 125, 2, 1);
   pointer(window, EventKind::Up, 125, 2, 1);
-  assert(window.root.scroll == 0 && events.clicks == 0);
+  assert(window.root!.scroll == 0 && events.clicks == 0);
   pointer(window, EventKind::Down, 20, 20, 1);
   pointer(window, EventKind::Up, 20, 20, 1);
   assert(events.clicks == 1);
@@ -70,18 +70,18 @@ static void reverse_horizontal() {
     return child(pane, item);
   })!;
   Scrollbar bar = scrollbar(window.root, true);
-  assert(bar.horizontal && bar.thumb.x > 60 && window.root.scroll_max == 200);
+  assert(bar.horizontal && bar.thumb.x > 60 && window.root!.scroll_max == 200);
   pointer(window, EventKind::Down, 90, 57, 1);
   pointer(window, EventKind::Move, 0, 40, 1);
-  assert(window.root.scroll == 200);
+  assert(window.root!.scroll == 200);
   assert(test_dispatch(window, Event{ .kind = EventKind::Key, .key = KeyEscape }));
   pointer(window, EventKind::Move, 90, 40, 1);
   pointer(window, EventKind::Up, 90, 40, 1);
-  assert(!window.scrollbar_drag.held && window.root.scroll == 200);
+  assert(!window.scrollbar_drag.held && window.root!.scroll == 200);
   assert(events.moves == 0 && events.releases == 0);
   pointer(window, EventKind::Down, 15, 57, 1);
   pointer(window, EventKind::Move, 90, 57, 0);
-  assert(window.scrollbar_drag.id == null && window.root.scroll == 200);
+  assert(window.scrollbar_drag.id == null && window.root!.scroll == 200);
 }
 
 static void nested_tracks() {
@@ -96,7 +96,7 @@ static void nested_tracks() {
   Point body = Point{ .x = 40, .y = 20 };
   assert(scrollbar_target(hit_path(window.root, body), body).element == null);
   test_dispatch(window, Event{ .kind = EventKind::Scroll, .at = body, .delta = Point{ .y = -25 } });
-  assert(window.root.scroll == 0 && by_id(window.root, "inner")!.scroll == 25);
+  assert(window.root!.scroll == 0 && by_id(window.root, "inner")!.scroll == 25);
 }
 
 static void measure_tail() {
@@ -113,13 +113,13 @@ static void measure_tail() {
   assert(list_is_following_tail(state));
   pointer(window, EventKind::Down, 95, 5, 1);
   pointer(window, EventKind::Up, 95, 5, 1);
-  assert(!list_is_following_tail(state) && window.root.scroll == 0);
+  assert(!list_is_following_tail(state) && window.root!.scroll == 0);
   pointer(window, EventKind::Down, 95, 5, 1);
   pointer(window, EventKind::Move, 80, 92, 1);
   pointer(window, EventKind::Up, 80, 92, 1);
   assert(list_position(state).index == 992 && by_id(window.root, "row.999")!.bounds.y == 70);
   assert(list_is_following_tail(state));
-  assert(window.root.scroll == window.root.scroll_max && window.scrollbar_drag.id == null);
+  assert(window.root!.scroll == window.root!.scroll_max && window.scrollbar_drag.id == null);
 }
 
 void main() {

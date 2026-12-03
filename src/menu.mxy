@@ -109,8 +109,9 @@ namespace ui {
   static Element[] menu_scope(Window window, string id) {
     Element[] path;
     if (window == null || window.closed || window.root == null) return path;
-    if (id != null && action_path(window.root, id, &path)) return path;
-    return [window.root];
+    Element root = window.root!;
+    if (id != null && action_path(root, id, &path)) return path;
+    return [root];
   }
 
   bool menu_item_available(Window window, MenuItem item, string scope) {

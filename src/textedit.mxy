@@ -24,7 +24,7 @@ namespace ui {
     string history_value;
     TextChange[] undo;
     TextChange[] redo;
-    TextAreaLayout area;
+    TextAreaLayout? area;
     TextEditStyle style;
     bool rich;
     TextSelection pointer_origin;

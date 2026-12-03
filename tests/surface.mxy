@@ -17,7 +17,7 @@ static void stream_state() {
   assert(stream.frame == null && stream.revision == 0);
   assert(present_surface(null, stream, 2, 2, 12, source));
   source[0] = 17;
-  SurfacePixels frame = stream.frame;
+  SurfacePixels frame = stream.frame!;
   assert(stream.revision == 1 && frame.bytes[0] == 255 && frame.bytes[12] == 0);
   assert(!present_surface(null, stream, 2, 3, 12, source));
   assert(stream.frame == frame && stream.revision == 1);

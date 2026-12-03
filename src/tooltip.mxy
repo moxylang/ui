@@ -77,7 +77,7 @@ namespace ui {
     return visible.w > 0 && visible.h > 0;
   }
 
-  static Element? mounted_tooltip_trigger(Element tree, string id) {
+  static Element? mounted_tooltip_trigger(Element? tree, string id) {
     Element[] path = [];
     if (!action_path(tree, id, &path)) return null;
     for element in path {

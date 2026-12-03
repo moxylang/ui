@@ -82,7 +82,7 @@ namespace ui {
     bool stop;
   }
 
-  static void collect_tabs(Element element, int[] path, bool focus_only, string focused,
+  static void collect_tabs(Element? element, int[] path, bool focus_only, string focused,
     TabEntry[] *entries) {
     if (element == null || element.anchor_hidden || element.style.opacity <= 0) return;
     focus_only = focus_only || element.focus_only;
