@@ -80,18 +80,34 @@ int main() {
 
 Both are in [`examples/`](examples).
 
+## Install
+
+On macOS, with the `moxy` compiler, the Xcode command line tools and Rust 1.85
+or later (`cargo`, for SVG and animated images):
+
+```sh
+moxy new hello && cd hello
+moxy add moxyui
+```
+
+Then `#include "ui.mxy"` in `src/main.mxy` and `moxy run`. The first build
+compiles ui's Rust and scene libraries inside `packages/moxyui`, which takes a
+minute or two and fetches the Rust crates; later builds reuse them. `moxy test`
+works the same way, so tests can include `ui.mxy` and use its headless helpers
+(`run_headless`, `test_window`, `test_click`).
+
+Linux and Windows builds don't go through `moxy add` yet: see
+[docs/building.md](docs/building.md).
+
 ## Build
 
-You need the `moxy` compiler and Rust 1.85 or later (for SVG, animated images
-and the Linux and Windows text and GPU code).
+To work on ui itself:
 
 ```sh
 make          # the library
 make test
 moxy build -Isrc examples/counter.mxy -o counter   # macOS: moxy.yaml adds the platform code
 ```
-
-Linux and Windows need more system packages: see [docs/building.md](docs/building.md).
 
 ## More
 

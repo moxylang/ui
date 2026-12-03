@@ -38,26 +38,39 @@ Pass `MOXY_WINDOWS_TARGET` to Make on native or cross-build hosts. Use
 `WINDOWS_TOOL_PREFIX` to point at a toolchain outside PATH, and
 `WINDOWS_RUN` to run the Windows executables with a compatibility runner.
 
-On macOS, a project depends on Moxy UI through its `moxy.yaml`, with a path
-to the checkout, and links the frameworks that ui's own `moxy.yaml` lists:
+## Using ui from a project on macOS
+
+Add it from the package index:
+
+```sh
+moxy add moxyui
+```
+
+or, to work against a checkout, name the path in your `moxy.yaml`:
 
 ```yaml
-build:
-  cflags: "-Wall -Wextra -fobjc-arc"
-  ldflags: "-L../ui/build/svg/release -lmoxysvg -lmoxyscene -framework AppKit -framework Metal -framework CoreText -framework QuartzCore -framework ImageIO -framework CoreVideo -framework Carbon"
-
 dependencies:
   moxyui:
     path: "../ui"
 ```
 
-Build the Rust and scene libraries the `-L` flag points at with `make -C ../ui`
-first. A dependency's `cflags` and `ldflags` do not carry over to your project,
-which is why it repeats ui's. `moxy build` and `moxy run` in your project
-compile ui's platform sources (the `sources` in ui's `moxy.yaml`) into the
-program, and so do `moxy test` and `moxy build` or `moxy run` on a single file
-of the project, so a test that includes `ui.mxy` links. Tests and single files
-need a Moxy compiler newer than 0.4.0, which left those sources out.
+Nothing else goes in your `moxy.yaml`. ui's own `moxy.yaml` carries what a
+dependent needs: its Objective-C platform `sources`, its `cflags`
+(`-fobjc-arc`), and its `ldflags`, whose `-Lbuild/svg/release` Moxy reads
+relative to ui's directory. Its `build.prepare`, `make native`, builds
+`libmoxysvg.a` (Cargo) and `libmoxyscene.a` (Moxy and the C compiler) in that
+directory before your project builds, with `MOXY` set to the compiler doing the
+build. When they are current it does nothing. `moxy build`, `moxy run`,
+`moxy test`, and `moxy build` or `moxy run` on a single file in the project all
+do this, and `moxy check` finds `ui.mxy`.
+
+You need the Xcode command line tools (`cc`, `make`), Rust 1.85 or later with
+Cargo, and network access on the first build so Cargo can fetch the locked
+crates. This needs a Moxy compiler with `build.prepare` (after 0.4.0). With an
+older compiler, run `make -C ../ui native` yourself and repeat ui's `cflags`
+and `ldflags` in your `moxy.yaml`, with the `-L` path pointing into ui.
+
+## Using ui from a project on Linux and Windows
 
 On Linux and Windows, ui's `moxy.yaml` does not list the platform sources.
 Build them into `libplatform.a` with `make -C ../ui platform`, compile ui's

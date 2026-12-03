@@ -7,6 +7,12 @@ endif
 include platform/svg/build.mk
 include platform/web/build.mk
 
+# build.prepare in moxy.yaml: the Rust and scene archives its ldflags link, built before
+# ui or a project that depends on it builds. Silent when they are current.
+.PHONY: native
+native: $(MOXY_NATIVE_LIBS)
+	@:
+
 # ui.moxy.codes: static files in site/dist (see site/README.md)
 .PHONY: site
 site:

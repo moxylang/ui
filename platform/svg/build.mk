@@ -18,6 +18,7 @@ MOXY_NATIVE_LIBS = $(MOXY_SVG_LIB) $(MOXY_SCENE_LIB)
 $(MOXY_SVG_LIB): $(MOXY_SVG_DIR)/Cargo.toml $(MOXY_SVG_DIR)/Cargo.lock $(wildcard $(MOXY_SVG_DIR)/src/*.rs $(MOXY_SVG_DIR)/src/access/*.rs $(MOXY_SVG_DIR)/src/render/*.rs) \
 	$(wildcard $(MOXY_UI_ROOT)/platform/wgpu/Cargo.toml $(MOXY_UI_ROOT)/platform/wgpu/src/*.* $(MOXY_UI_ROOT)/platform/wgpu/src/text/*.rs $(MOXY_UI_ROOT)/platform/wgpu/src/text/dwrite/*.rs $(MOXY_UI_ROOT)/platform/wgpu/src/render/*.rs)
 	$(CARGO) build --release --locked $(MOXY_SVG_TARGET) --target-dir "$(MOXY_SVG_BUILD)" --manifest-path "$(MOXY_SVG_DIR)/Cargo.toml"
+	@touch "$@" # cargo leaves it alone when a change doesn't reach this target, and make would ask again
 
 $(MOXY_SCENE_LIB): $(MOXY_SCENE_OBJECT) $(MOXY_ASSET_OBJECT)
 	$(if $(MOXY_WINDOWS_TARGET),$(WINDOWS_AR),$(AR)) rcs $@ $^

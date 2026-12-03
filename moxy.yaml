@@ -1,11 +1,14 @@
 project:
   name: "moxyui"
   version: "0.1.0"
+  description: "Native desktop UI: windows, layout, text, controls and accessibility"
+  license: "MIT"
   type: "lib"
 
 build:
   cflags: "-Wall -Wextra -fobjc-arc"
   ldflags: "-Lbuild/svg/release -lmoxysvg -lmoxyscene -framework AppKit -framework Metal -framework CoreText -framework QuartzCore -framework ImageIO -framework CoreVideo -framework Carbon"
+  prepare: "make native"
   sources:
     - "platform/macos/window.m"
     - "platform/macos/drag.m"
